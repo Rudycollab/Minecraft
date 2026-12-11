@@ -4,8 +4,8 @@
  * 目前內容：
  *   - 初始化視窗與 3D 攝影機
  *   - 建立一塊示範地面與幾顆方塊
- *   - 游標控制：預設隱藏游標、視角用「手动置中回弹」驱动（無限轉視角），
- *     按住 Alt 時才顯示游標（WSLg 不支援 GLFW 游標鎖定，故改手動回弹）
+ *   - 視角控制：用滑鼠位移增量（GetMouseDelta）轉視角；按住右鍵暫停視角，
+ *     讓游標可自由移動重新定位（WSLg 不支援游標鎖定/隱藏/回彈，故採此穩定方案）
  *   - 主迴圈：處理工序 -> 更新 -> 繪製
  *
  * 之後的世界生成、方塊系統、玩家控制等
@@ -21,7 +21,6 @@
 typedef struct Game {
     GameState state;
     bool      debugCam;      /* 除錯自由飛行攝影機 */
-    bool      cursorShown;   /* Alt 按住時游標可見（解鎖） */
     Camera3D  camera;
     float     yaw;
     float     pitch;
@@ -63,13 +62,6 @@ static void InitGame(Game *game)
     game->yaw     = 0.0f;
     game->pitch   = -20.0f;
 
-    /* 預設隱藏游標；視角改用「手动置中回弹」驱动（见 UpdateGame），
-     * 不再依赖 GLFW 游标锁定（WSLg 不支持） */
-    HideCursor();
-    game->cursorShown = false;
-    /* 初始把游标放到屏幕中心，避免第一帧因游标偏离中心造成视角跳变 */
-    SetMousePosition(GetScreenWidth() / 2, GetScreenHeight() / 2);
-
     game->camera = (Camera3D){
         .position = (Vector3){ 8.0f, 6.0f, 8.0f },
         .target   = (Vector3){ 0.0f, 1.0f, 0.0f },
@@ -93,34 +85,23 @@ static void UpdateGame(Game *game, float dt)
 
     if (game->state != STATE_PLAYING) return;
 
-    /* --- 游標控制：預設隱藏游標，視角用「手动置中回弹」驱动；
-     *     按住 Alt（左右均可）時解鎖游標（顯示、恢复自由移动） --- */
-    bool altHeld = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
-    bool cursorToggled = (altHeld != game->cursorShown);
-
-    if (cursorToggled) {
-        game->cursorShown = altHeld;
-        if (altHeld) ShowCursor();   /* Alt 按住：顯示游標 */
-        else         HideCursor();   /* Alt 放開：隱藏游標 */
-    }
-
     /* --- 除錯用自由飛行攝影機（WASD + 滑鼠） --- */
     if (game->debugCam) {
         /* 滑鼠控制視角（向右移→視角向右，向上移→視角向上）。
-         * 讀「絕對座標」GetMousePosition()，算它相對屏幕中心的偏移来轉視角，
-         * 再用 SetMousePosition 回弹置中 → 游標永遠撞不到邊界、可無限轉，
-         * 且不受 WSLg 的 GetMouseDelta() 异常影响。 */
-        if (!altHeld) {
-            float cx = GetScreenWidth()  * 0.5f;
-            float cy = GetScreenHeight() * 0.5f;
-            if (!cursorToggled) {    /* 切換當幀跳過視角更新，避免游標回弹置中造成跳變 */
-                Vector2 mouse = GetMousePosition();
-                game->yaw   -= (mouse.x - cx) * 0.15f;
-                game->pitch -= (mouse.y - cy) * 0.15f;
-                if (game->pitch >  89.0f) game->pitch =  89.0f;
-                if (game->pitch < -89.0f) game->pitch = -89.0f;
-            }
-            SetMousePosition((int)cx, (int)cy);   /* 回弹置中 → 無限轉視角 */
+         * 用位移增量 GetMouseDelta()：穩定、不自轉、yaw＋pitch 都正常。
+         * 按住右鍵時凍結視角，讓游標可自由移動（重新定位或操作 UI）；
+         * 放開右鍵恢復。放開的那一幀跳過更新，避免游標移動量一次套入造成跳動。 */
+        static bool prevRmb = false;
+        bool rmb = IsMouseButtonDown(MOUSE_BUTTON_RIGHT);
+        bool rmbReleased = prevRmb && !rmb;   /* 放開的轉換幀 */
+        prevRmb = rmb;
+
+        if (!rmb && !rmbReleased) {
+            Vector2 mouse = GetMouseDelta();
+            game->yaw   -= mouse.x * 0.15f;
+            game->pitch -= mouse.y * 0.15f;
+            if (game->pitch >  89.0f) game->pitch =  89.0f;
+            if (game->pitch < -89.0f) game->pitch = -89.0f;
         }
 
         /* 視角方向向量 */
@@ -189,7 +170,7 @@ static void DrawGame(const Game *game)
     /* --- HUD --- */
     DrawRectangle(0, MC_SCREEN_HEIGHT - 28, MC_SCREEN_WIDTH, 28,
                   (Color){ 0, 0, 0, 140 });
-    DrawText(TextFormat("%s v%s  |  FPS: %d  |  F: 切換攝影機  Alt: 顯示游標  ESC: 離開",
+    DrawText(TextFormat("%s v%s  |  FPS: %d  |  F: 切換攝影機  右鍵按住: 暫停視角  ESC: 離開",
                         MC_NAME, MC_VERSION, GetFPS()),
              8, MC_SCREEN_HEIGHT - 22, 16, RAYWHITE);
 
