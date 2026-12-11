@@ -49,7 +49,8 @@ mingw32-make clean  # 清除編譯產物
 
 ```
 Minecraft.h        共用工標頭（常數、型別、列舉）
-main.c             進入點與主迴圈骨架
-Makefile           建置腳本
-external/raylib/   raylib 6.2（MinGW-w64 版）
+core.h / core.c    核心引擎：視窗、主迴圈、遊戲狀態機
+main.c             進入點（只呼叫 Core_Run）
+Makefile           建置腳本（多檔編譯，自動檢測 Windows/Linux）
+external/raylib/   raylib 6.2
 ```
