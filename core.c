@@ -193,8 +193,11 @@ static void DrawHud(const Game *game)
     const int slotSize = 44;
     const int gap      = 4;
     const int totalW   = INV_SLOT_COUNT * slotSize + (INV_SLOT_COUNT - 1) * gap;
-    const int startX   = (MC_SCREEN_WIDTH - totalW) / 2;
-    const int barY     = MC_SCREEN_HEIGHT - slotSize - 14;
+    /* 以實際螢幕尺寸繪製，修正全螢幕／最大化時 HUD 偏移 */
+    const int sw = GetScreenWidth();
+    const int sh = GetScreenHeight();
+    const int startX   = (sw - totalW) / 2;
+    const int barY     = sh - slotSize - 14;
 
     for (int i = 0; i < INV_SLOT_COUNT; i++) {
         int x = startX + i * (slotSize + gap);
@@ -213,16 +216,14 @@ static void DrawHud(const Game *game)
              startX, barY - 24, 16, RAYWHITE);
 
     /* 狀態列 */
-    DrawRectangle(0, 0, MC_SCREEN_WIDTH, 26, (Color){ 0, 0, 0, 140 });
+    DrawRectangle(0, 0, sw, 26, (Color){ 0, 0, 0, 140 });
     DrawText(TextFormat("%s v%s  |  FPS: %d  |  WASD:移動  Shift:疾跑  Space:跳躍  左鍵:破壞  右鍵:放置  1-9/滾輪:選方塊  Alt按住:暫停視角  ESC:離開",
                         MC_NAME, MC_VERSION, GetFPS()),
              8, 5, 16, RAYWHITE);
 
     /* 十字準星 */
-    DrawLine(MC_SCREEN_WIDTH / 2 - 8, MC_SCREEN_HEIGHT / 2,
-             MC_SCREEN_WIDTH / 2 + 8, MC_SCREEN_HEIGHT / 2, WHITE);
-    DrawLine(MC_SCREEN_WIDTH / 2, MC_SCREEN_HEIGHT / 2 - 8,
-             MC_SCREEN_WIDTH / 2, MC_SCREEN_HEIGHT / 2 + 8, WHITE);
+    DrawLine(sw / 2 - 8, sh / 2, sw / 2 + 8, sh / 2, WHITE);
+    DrawLine(sw / 2, sh / 2 - 8, sw / 2, sh / 2 + 8, WHITE);
 }
 
 static void DrawPlaying(const Game *game)
