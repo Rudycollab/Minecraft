@@ -1,5 +1,6 @@
 # 編譯產物
 *.o
+*.d
 minecraft.exe
 /minecraft
 /raylib.dll

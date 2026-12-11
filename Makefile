@@ -2,7 +2,7 @@
 # 跨平台：自動檢測 Windows (MinGW) 或 Linux
 
 CC      = gcc
-CFLAGS  = -Wall -Wextra -std=c11 -Iexternal/raylib/include
+CFLAGS  = -Wall -Wextra -std=c11 -Iexternal/raylib/include -MMD -MP
 
 UNAME_S := $(shell uname -s)
 
@@ -24,8 +24,9 @@ ifeq ($(OS),Windows_NT)
   RUN      = $(TARGET)
 endif
 
-SRC    = main.c
+SRC    = main.c core.c
 OBJ    = $(SRC:.c=.o)
+DEP    = $(OBJ:.o=.d)
 
 all: $(TARGET)
 
@@ -35,7 +36,7 @@ ifeq ($(UNAME_S),Linux)
 	$(COPY) $(RAYLIB) .
 endif
 
-%.o: %.c Minecraft.h
+%.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 run: $(TARGET)
@@ -43,9 +44,12 @@ run: $(TARGET)
 
 clean:
 	-$(CLEAN) *.o
+	-$(CLEAN) *.d
 	-$(CLEAN) $(TARGET)
 ifeq ($(UNAME_S),Linux)
 	-$(CLEAN) libraylib.so*
 endif
+
+-include $(DEP)
 
 .PHONY: all run clean
