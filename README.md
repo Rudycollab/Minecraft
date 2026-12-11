@@ -23,6 +23,10 @@ mingw32-make clean  # 清除編譯產物
 | 滑鼠 | 視角 |
 | `Space` / `Ctrl` | 上升 / 下降 |
 | `Shift` | 加速 |
+| `Alt`（按住） | 暫停視角（游標自由移動） |
+| 左鍵 | 破壞選取方塊 |
+| 右鍵 | 放置方塊 |
+| `1`–`9` / 滾輪 | 切換快捷列方塊 |
 | `F` | 切換除錯攝影機 |
 | `ESC` | 離開 |
 
@@ -50,6 +54,7 @@ mingw32-make clean  # 清除編譯產物
 ```
 Minecraft.h        共用工標頭（常數、型別、列舉）
 core.h / core.c    核心引擎：視窗、主迴圈、遊戲狀態機
+blocks.h / blocks.c 方塊系統：定義、Chunk 儲存、射線投射、物品欄
 main.c             進入點（只呼叫 Core_Run）
 Makefile           建置腳本（多檔編譯，自動檢測 Windows/Linux）
 external/raylib/   raylib 6.2
