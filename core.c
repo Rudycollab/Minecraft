@@ -8,16 +8,17 @@
  *   - 依遊戲狀態（GameState）分派更新與繪製
  *   - 方塊世界建立、選取目標、放置／破壞、物品欄快捷列
  *
- * 註：除錯攝影機（WASD＋滑鼠視角）、測試世界與繪製屬「暫置」內容，
+ * 註：除錯攝影機（WASD＋滑鼠視角）與外露方塊繪製屬「暫置」內容，
  * 之後由對應分支接手：
  *   - 除錯攝影機／視角控制 -> feat/player
- *   - 測試世界生成         -> feat/world-gen
  *   - chunk mesh 繪製      -> feat/rendering
  *   - HUD／快捷列／準星    -> feat/gui
+ * 地形生成已於本分支接入（worldgen.c，feat/world-gen）。
  */
 #include "core.h"
 #include "Minecraft.h"
 #include "blocks.h"
+#include "worldgen.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -39,49 +40,6 @@ typedef struct Game {
 } Game;
 
 /* ============================================================
- * 【暫置】測試世界：草原＋泥土／石頭層＋幾棵樹
- * （feat/world-gen 將以正式地形生成取代）
- * ============================================================ */
-#define TEST_CHUNK_MIN (-1)
-#define TEST_CHUNK_MAX (1)
-
-static void PlaceTree(BlockWorld *world, int x, int z)
-{
-    for (int y = 7; y <= 9; y++)
-        BlockWorld_Set(world, x, y, z, BLOCK_WOOD);
-    for (int dy = 9; dy <= 10; dy++)
-        for (int dx = -2; dx <= 2; dx++)
-            for (int dz = -2; dz <= 2; dz++) {
-                if ((dx == 2 || dx == -2) && (dz == 2 || dz == -2)) continue;
-                if (dy == 9 && dx == 0 && dz == 0) continue; /* 樹幹位置 */
-                BlockWorld_Set(world, x + dx, dy, z + dz, BLOCK_LEAVES);
-            }
-}
-
-static void GenerateTestWorld(BlockWorld *world)
-{
-    for (int cx = TEST_CHUNK_MIN; cx <= TEST_CHUNK_MAX; cx++) {
-        for (int cz = TEST_CHUNK_MIN; cz <= TEST_CHUNK_MAX; cz++) {
-            for (int lz = 0; lz < MC_CHUNK_SIZE; lz++) {
-                for (int lx = 0; lx < MC_CHUNK_SIZE; lx++) {
-                    int x = cx * MC_CHUNK_SIZE + lx;
-                    int z = cz * MC_CHUNK_SIZE + lz;
-                    BlockWorld_Set(world, x, 0, z, BLOCK_BEDROCK);
-                    for (int y = 1; y <= 3; y++)
-                        BlockWorld_Set(world, x, y, z, BLOCK_STONE);
-                    BlockWorld_Set(world, x, 4, z, BLOCK_DIRT);
-                    BlockWorld_Set(world, x, 5, z, BLOCK_DIRT);
-                    BlockWorld_Set(world, x, 6, z, BLOCK_GRASS);
-                }
-            }
-        }
-    }
-    PlaceTree(world,  4,  4);
-    PlaceTree(world, -8,  2);
-    PlaceTree(world,  2, -9);
-}
-
-/* ============================================================
  * 初始化 / 清理
  * ============================================================ */
 static void InitGame(Game *game)
@@ -95,12 +53,13 @@ static void InitGame(Game *game)
     game->pitch    = -25.0f;
 
     game->world = BlockWorld_Create();
-    GenerateTestWorld(game->world);
+    /* 地形生成（feat/world-gen）：初始載入 3x3 chunk */
+    WorldGen_Generate(game->world, -1, 1, -1, 1);
     Inv_Init(&game->inv);
 
     game->camera = (Camera3D){
-        .position = (Vector3){ 8.0f, 10.0f, 8.0f },
-        .target   = (Vector3){ 0.0f, 6.0f, 0.0f },
+        .position = (Vector3){ 8.0f, 24.0f, 8.0f },
+        .target   = (Vector3){ 0.0f, 8.0f, 0.0f },
         .up       = (Vector3){ 0.0f, 1.0f, 0.0f },
         .fovy     = 70.0f,
         .projection = CAMERA_PERSPECTIVE,

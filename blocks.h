@@ -75,7 +75,8 @@ const Chunk *BlockWorld_Chunk(const BlockWorld *world, int i);
 u8 Chunk_Get(const Chunk *chunk, int lx, int y, int lz);
 
 /* ============================================================
- * 射線投射（DDA）：回傳 dir 方向第一個非 AIR 方塊
+ * 射線投射（DDA）：回傳 dir 方向第一個 solid 方塊
+ * （水等流體穿透，不可被選取；供放置／破壞）
  * ============================================================ */
 bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
                     float maxDist, BlockPos *hitBlock, Vector3 *hitNormal);

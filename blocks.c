@@ -176,7 +176,8 @@ u8 Chunk_Get(const Chunk *chunk, int lx, int y, int lz)
 /* ============================================================
  * DDA 射線投射（Amanatides & Woo）
  *
- * 從 origin 沿 dir 走格網，回傳第一個非 AIR 方塊；
+ * 從 origin 沿 dir 走格網，回傳第一個 solid 方塊
+ * （水等流體穿透，不可被選取）；
  * hitNormal 為該方塊被進入的面（放置時往外移一格用）。
  * ============================================================ */
 bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
@@ -233,7 +234,9 @@ bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
         if (t > maxDist) break;
 
         u8 id = BlockWorld_Get(world, x, y, z);
-        if (id != BLOCK_AIR) {
+        /* 僅 solid 方塊可被選取：水／ Lava 等流體穿透
+         * （worldgen 引入流體後，避免選取／破壞水） */
+        if (id != BLOCK_AIR && Blocks_GetDef(id)->solid) {
             if (hitBlock) *hitBlock = (BlockPos){ x, y, z };
             if (hitNormal) *hitNormal = normal;
             return true;

@@ -24,7 +24,7 @@ ifeq ($(OS),Windows_NT)
   RUN      = $(TARGET)
 endif
 
-SRC    = main.c core.c blocks.c
+SRC    = main.c core.c blocks.c worldgen.c
 OBJ    = $(SRC:.c=.o)
 DEP    = $(OBJ:.o=.d)
 
