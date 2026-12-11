@@ -76,20 +76,9 @@ typedef struct BlockPos {
 } BlockPos;
 
 /* ============================================================
- * 方塊列舉（之後轉移到 feat/blocks 分支擴充）
+ * 方塊列舉已移至 blocks.h（feat/blocks），需要 BlockID 的
+ * 模組請 include "blocks.h"。
  * ============================================================ */
-typedef enum BlockID {
-    BLOCK_AIR        = 0,
-    BLOCK_STONE      = 1,
-    BLOCK_GRASS      = 2,
-    BLOCK_DIRT       = 3,
-    BLOCK_SAND       = 4,
-    BLOCK_WOOD       = 5,
-    BLOCK_LEAVES     = 6,
-    BLOCK_WATER      = 7,
-    BLOCK_LAVA       = 8,
-    BLOCK_BEDROCK    = 9,
-} BlockID;
 
 /* ============================================================
  * 遊戲狀態列舉
