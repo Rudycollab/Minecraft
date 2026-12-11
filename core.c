@@ -8,8 +8,9 @@
  *   - 依遊戲狀態（GameState）分派更新與繪製
  *   - 方塊世界建立、選取目標、放置／破壞、物品欄快捷列
  *
- * 註：除錯攝影機（WASD＋滑鼠視角）屬「暫置」內容，之後由
- * feat/player 接手；HUD／快捷列／準星由 feat/gui 接手。
+ * 註：玩家物理（重力＋碰撞＋行走跳躍）已接入（physics.c，
+ * feat/physics）；feat/player 之後接手移動手感等精細調整。
+ * HUD／快捷列／準星由 feat/gui 接手。
  * 地形生成已接入（worldgen.c，feat/world-gen）；
  * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
  */
@@ -18,6 +19,7 @@
 #include "blocks.h"
 #include "worldgen.h"
 #include "rendering.h"
+#include "physics.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -27,7 +29,7 @@
  * ============================================================ */
 typedef struct Game {
     GameState   state;
-    bool        debugCam;      /* 【暫置】除錯自由飛行攝影機，feat/player 接手 */
+    PhysicsBody body;          /* 玩家物理剛體（feat/physics） */
     Camera3D    camera;
     float       yaw;
     float       pitch;
@@ -48,7 +50,6 @@ static void InitGame(Game *game)
     SetTargetFPS(MC_TARGET_FPS);
 
     game->state    = STATE_PLAYING;
-    game->debugCam = true;
     game->yaw      = 0.0f;
     game->pitch    = -25.0f;
 
@@ -60,8 +61,11 @@ static void InitGame(Game *game)
     Rendering_RebuildAll(game->renderer, game->world);
     Inv_Init(&game->inv);
 
+    /* 玩家剛體（feat/physics）：自高處生成，靠重力落地 */
+    Physics_Init(&game->body, 8.0f, 24.0f, 8.0f);
+
     game->camera = (Camera3D){
-        .position = (Vector3){ 8.0f, 24.0f, 8.0f },
+        .position = Physics_EyePos(&game->body),
         .target   = (Vector3){ 0.0f, 8.0f, 0.0f },
         .up       = (Vector3){ 0.0f, 1.0f, 0.0f },
         .fovy     = 70.0f,
@@ -90,8 +94,8 @@ static Vector3 CameraDir(const Game *game)
     };
 }
 
-/* 【暫置】除錯用自由飛行攝影機（WASD＋滑鼠），feat/player 接手 */
-static void UpdateDebugCamera(Game *game)
+/* 玩家更新：滑鼠視角＋物理移動（feat/physics），feat/player 接手精細調整 */
+static void UpdatePlayer(Game *game, float dt)
 {
     /* 滑鼠控制視角（向右移→視角向右，向上移→視角向上）。
      * 用位移增量 GetMouseDelta()：穩定、不自轉、yaw＋pitch 都正常。
@@ -111,22 +115,24 @@ static void UpdateDebugCamera(Game *game)
         if (game->pitch < -89.0f) game->pitch = -89.0f;
     }
 
+    /* 水平移動方向：前＝視角方向水平投影，右＝前×上（與視角一致） */
+    Vector3 fwd   = { sinf(game->yaw * DEG2RAD), 0.0f,
+                      cosf(game->yaw * DEG2RAD) };
+    Vector3 right = { -fwd.z, 0.0f, fwd.x };
+
+    Vector3 wish = { 0.0f, 0.0f, 0.0f };
+    if (IsKeyDown(KEY_W)) wish = Vector3Add(wish, fwd);
+    if (IsKeyDown(KEY_S)) wish = Vector3Subtract(wish, fwd);
+    if (IsKeyDown(KEY_D)) wish = Vector3Add(wish, right);
+    if (IsKeyDown(KEY_A)) wish = Vector3Subtract(wish, right);
+
+    /* 物理：重力、碰撞、行走、跳躍 */
+    Physics_Update(&game->body, game->world, dt, wish,
+                   IsKeyDown(KEY_SPACE));
+
+    /* 攝影機跟隨身體眼睛位置 */
     Vector3 dir = CameraDir(game);
-    Vector3 right = Vector3Normalize(Vector3CrossProduct(dir, game->camera.up));
-
-    float speed = MC_WALK_SPEED * 4.0f; /* 除錯用加速 */
-    if (IsKeyDown(KEY_LEFT_SHIFT)) speed *= 2.0f;
-
-    Vector3 move = { 0 };
-    if (IsKeyDown(KEY_W)) move = Vector3Add(move, dir);
-    if (IsKeyDown(KEY_S)) move = Vector3Subtract(move, dir);
-    if (IsKeyDown(KEY_A)) move = Vector3Add(move, Vector3Scale(right, -1.0f));
-    if (IsKeyDown(KEY_D)) move = Vector3Add(move, right);
-    if (IsKeyDown(KEY_SPACE)) move = Vector3Add(move, game->camera.up);
-    if (IsKeyDown(KEY_LEFT_CONTROL)) move = Vector3Subtract(move, game->camera.up);
-
-    game->camera.position = Vector3Add(
-        game->camera.position, Vector3Scale(move, speed * GetFrameTime()));
+    game->camera.position = Physics_EyePos(&game->body);
     game->camera.target = Vector3Add(
         game->camera.position, Vector3Normalize(dir));
 }
@@ -200,19 +206,13 @@ static void UpdateInventory(Game *game)
 
 static void UpdatePlaying(Game *game, float dt)
 {
-    (void)dt; /* TODO: 之後掛物理、世界模擬等子系統 */
-
-    if (game->debugCam) {
-        UpdateDebugCamera(game);
-    }
+    UpdatePlayer(game, dt);
     UpdateSelection(game);
     UpdateBlockInteraction(game);
     UpdateInventory(game);
 
     /* ESC 離開 */
     if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_QUIT;
-    /* F 切換除錯攝影機 */
-    if (IsKeyPressed(KEY_F))      game->debugCam = !game->debugCam;
 }
 
 static void UpdateGame(Game *game, float dt)
@@ -263,7 +263,7 @@ static void DrawHud(const Game *game)
 
     /* 狀態列 */
     DrawRectangle(0, 0, MC_SCREEN_WIDTH, 26, (Color){ 0, 0, 0, 140 });
-    DrawText(TextFormat("%s v%s  |  FPS: %d  |  左鍵:破壞  右鍵:放置  1-9/滾輪:選方塊  Alt按住:暫停視角  ESC:離開",
+    DrawText(TextFormat("%s v%s  |  FPS: %d  |  WASD:移動  Space:跳躍  左鍵:破壞  右鍵:放置  1-9/滾輪:選方塊  Alt按住:暫停視角  ESC:離開",
                         MC_NAME, MC_VERSION, GetFPS()),
              8, 5, 16, RAYWHITE);
 
