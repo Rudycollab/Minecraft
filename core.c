@@ -8,17 +8,16 @@
  *   - 依遊戲狀態（GameState）分派更新與繪製
  *   - 方塊世界建立、選取目標、放置／破壞、物品欄快捷列
  *
- * 註：除錯攝影機（WASD＋滑鼠視角）與外露方塊繪製屬「暫置」內容，
- * 之後由對應分支接手：
- *   - 除錯攝影機／視角控制 -> feat/player
- *   - chunk mesh 繪製      -> feat/rendering
- *   - HUD／快捷列／準星    -> feat/gui
- * 地形生成已於本分支接入（worldgen.c，feat/world-gen）。
+ * 註：除錯攝影機（WASD＋滑鼠視角）屬「暫置」內容，之後由
+ * feat/player 接手；HUD／快捷列／準星由 feat/gui 接手。
+ * 地形生成已接入（worldgen.c，feat/world-gen）；
+ * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
  */
 #include "core.h"
 #include "Minecraft.h"
 #include "blocks.h"
 #include "worldgen.h"
+#include "rendering.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -33,6 +32,7 @@ typedef struct Game {
     float       yaw;
     float       pitch;
     BlockWorld *world;         /* 方塊世界儲存（feat/blocks） */
+    Rendering  *renderer;      /* chunk mesh 渲染（feat/rendering） */
     Inventory   inv;           /* 物品欄快捷列（feat/blocks） */
     bool        hasHit;        /* 是否正選取到方塊 */
     BlockPos    hitBlock;      /* 選取中方塊座標 */
@@ -55,6 +55,9 @@ static void InitGame(Game *game)
     game->world = BlockWorld_Create();
     /* 地形生成（feat/world-gen）：初始載入 3x3 chunk */
     WorldGen_Generate(game->world, -1, 1, -1, 1);
+    /* chunk mesh 渲染（feat/rendering）：地形生成後重建全部 */
+    game->renderer = Rendering_Create();
+    Rendering_RebuildAll(game->renderer, game->world);
     Inv_Init(&game->inv);
 
     game->camera = (Camera3D){
@@ -68,6 +71,7 @@ static void InitGame(Game *game)
 
 static void ShutdownGame(Game *game)
 {
+    Rendering_Destroy(game->renderer);
     BlockWorld_Destroy(game->world);
     CloseWindow();
 }
@@ -149,6 +153,8 @@ static void UpdateBlockInteraction(Game *game)
             BlockWorld_Set(game->world,
                            game->hitBlock.x, game->hitBlock.y,
                            game->hitBlock.z, BLOCK_AIR);
+            Rendering_MarkDirty(game->renderer,
+                                game->hitBlock.x, game->hitBlock.z);
         }
     }
 
@@ -171,6 +177,7 @@ static void UpdateBlockInteraction(Game *game)
             BlockWorld_Set(game->world,
                            target.x, target.y, target.z,
                            Inv_SelectedBlock(&game->inv));
+            Rendering_MarkDirty(game->renderer, target.x, target.z);
         }
     }
 }
@@ -228,49 +235,6 @@ static void UpdateGame(Game *game, float dt)
  * 繪製：狀態機分派
  * ============================================================ */
 
-/* 相鄰面是否外露： Neighbor 為 AIR，或為「不同 id」的透明方塊 */
-static bool FaceExposed(u8 self, u8 neighbor)
-{
-    if (neighbor == BLOCK_AIR) return true;
-    return Blocks_GetDef(neighbor)->transparent && neighbor != self;
-}
-
-/* 【暫置】繪製外露方塊（feat/rendering 將以 chunk mesh 取代） */
-static void DrawWorld(const BlockWorld *world)
-{
-    int count = BlockWorld_ChunkCount(world);
-    for (int ci = 0; ci < count; ci++) {
-        int cx, cz;
-        BlockWorld_ChunkCoord(world, ci, &cx, &cz);
-        const Chunk *chunk = BlockWorld_Chunk(world, ci);
-
-        for (int y = 0; y < MC_CHUNK_HEIGHT; y++) {
-            for (int lz = 0; lz < MC_CHUNK_SIZE; lz++) {
-                for (int lx = 0; lx < MC_CHUNK_SIZE; lx++) {
-                    u8 id = Chunk_Get(chunk, lx, y, lz);
-                    if (id == BLOCK_AIR) continue;
-
-                    int x = cx * MC_CHUNK_SIZE + lx;
-                    int z = cz * MC_CHUNK_SIZE + lz;
-
-                    bool exposed =
-                        FaceExposed(id, BlockWorld_Get(world, x, y + 1, z)) ||
-                        FaceExposed(id, BlockWorld_Get(world, x, y - 1, z)) ||
-                        FaceExposed(id, BlockWorld_Get(world, x + 1, y, z)) ||
-                        FaceExposed(id, BlockWorld_Get(world, x - 1, y, z)) ||
-                        FaceExposed(id, BlockWorld_Get(world, x, y, z + 1)) ||
-                        FaceExposed(id, BlockWorld_Get(world, x, y, z - 1));
-                    if (!exposed) continue;
-
-                    DrawCube((Vector3){ x + 0.5f, y + 0.5f, z + 0.5f },
-                             MC_BLOCK_SIZE, MC_BLOCK_SIZE, MC_BLOCK_SIZE,
-                             Blocks_Color(id));
-                }
-            }
-        }
-    }
-}
-
 /* 【暫置】HUD：快捷列＋狀態列＋十字準星（feat/gui 接手） */
 static void DrawHud(const Game *game)
 {
@@ -312,9 +276,12 @@ static void DrawHud(const Game *game)
 
 static void DrawPlaying(const Game *game)
 {
+    /* 重建髒 chunk（方塊變動後）再繪製 */
+    Rendering_Update(game->renderer, game->world);
+
     BeginMode3D(game->camera);
 
-        DrawWorld(game->world);
+        Rendering_Draw(game->renderer);
 
         /* 選取目標高亮 */
         if (game->hasHit) {
