@@ -85,9 +85,9 @@ static void UpdateGame(Game *game, float dt)
 
     /* --- 除錯用自由飛行攝影機（WASD + 滑鼠） --- */
     if (game->debugCam) {
-        /* 滑鼠控制視角 */
+        /* 滑鼠控制視角（向右移→視角向右，向上移→視角向上） */
         Vector2 mouse = GetMouseDelta();
-        game->yaw   += mouse.x * 0.15f;
+        game->yaw   -= mouse.x * 0.15f;
         game->pitch -= mouse.y * 0.15f;
         if (game->pitch >  89.0f) game->pitch =  89.0f;
         if (game->pitch < -89.0f) game->pitch = -89.0f;
