@@ -8,8 +8,8 @@
  *   - 依遊戲狀態（GameState）分派更新與繪製
  *   - 方塊世界建立、選取目標、放置／破壞、物品欄快捷列
  *
- * 註：玩家物理（重力＋碰撞＋行走跳躍）已接入（physics.c，
- * feat/physics）；feat/player 之後接手移動手感等精細調整。
+ * 註：玩家控制已模組化（player.c，feat/player：視角、行走、疾跑、
+ * 跳躍、頭部搖晃）；物理核心在 physics.c（feat/physics）。
  * HUD／快捷列／準星由 feat/gui 接手。
  * 地形生成已接入（worldgen.c，feat/world-gen）；
  * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
@@ -19,7 +19,7 @@
 #include "blocks.h"
 #include "worldgen.h"
 #include "rendering.h"
-#include "physics.h"
+#include "player.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -29,10 +29,8 @@
  * ============================================================ */
 typedef struct Game {
     GameState   state;
-    PhysicsBody body;          /* 玩家物理剛體（feat/physics） */
+    Player      player;          /* 玩家控制（feat/player） */
     Camera3D    camera;
-    float       yaw;
-    float       pitch;
     BlockWorld *world;         /* 方塊世界儲存（feat/blocks） */
     Rendering  *renderer;      /* chunk mesh 渲染（feat/rendering） */
     Inventory   inv;           /* 物品欄快捷列（feat/blocks） */
@@ -49,9 +47,7 @@ static void InitGame(Game *game)
     InitWindow(MC_SCREEN_WIDTH, MC_SCREEN_HEIGHT, MC_NAME);
     SetTargetFPS(MC_TARGET_FPS);
 
-    game->state    = STATE_PLAYING;
-    game->yaw      = 0.0f;
-    game->pitch    = -25.0f;
+    game->state = STATE_PLAYING;
 
     game->world = BlockWorld_Create();
     /* 地形生成（feat/world-gen）：初始載入 3x3 chunk */
@@ -61,11 +57,11 @@ static void InitGame(Game *game)
     Rendering_RebuildAll(game->renderer, game->world);
     Inv_Init(&game->inv);
 
-    /* 玩家剛體（feat/physics）：自高處生成，靠重力落地 */
-    Physics_Init(&game->body, 8.0f, 24.0f, 8.0f);
+    /* 玩家（feat/player）：自高處生成，靠重力落地 */
+    Player_Init(&game->player, 8.0f, 24.0f, 8.0f, 0.0f, -25.0f);
 
     game->camera = (Camera3D){
-        .position = Physics_EyePos(&game->body),
+        .position = Player_CamPos(&game->player),
         .target   = (Vector3){ 0.0f, 8.0f, 0.0f },
         .up       = (Vector3){ 0.0f, 1.0f, 0.0f },
         .fovy     = 70.0f,
@@ -84,63 +80,10 @@ static void ShutdownGame(Game *game)
  * 更新：狀態機分派
  * ============================================================ */
 
-/* 視角方向向量（yaw/pitch -> 單位向量） */
-static Vector3 CameraDir(const Game *game)
-{
-    return (Vector3){
-        .x = cosf(game->pitch * DEG2RAD) * sinf(game->yaw * DEG2RAD),
-        .y = sinf(game->pitch * DEG2RAD),
-        .z = cosf(game->pitch * DEG2RAD) * cosf(game->yaw * DEG2RAD),
-    };
-}
-
-/* 玩家更新：滑鼠視角＋物理移動（feat/physics），feat/player 接手精細調整 */
-static void UpdatePlayer(Game *game, float dt)
-{
-    /* 滑鼠控制視角（向右移→視角向右，向上移→視角向上）。
-     * 用位移增量 GetMouseDelta()：穩定、不自轉、yaw＋pitch 都正常。
-     * 按住 Alt 時凍結視角，讓游標可自由移動（重新定位或操作 UI）；
-     * 放開 Alt 恢復。放開的那一幀跳過更新，避免游標移動量一次套入造成跳動。
-     * （右鍵已保留給「放置方塊」，feat/blocks。） */
-    static bool prevAlt = false;
-    bool alt = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
-    bool altReleased = prevAlt && !alt;   /* 放開的轉換幀 */
-    prevAlt = alt;
-
-    if (!alt && !altReleased) {
-        Vector2 mouse = GetMouseDelta();
-        game->yaw   -= mouse.x * 0.15f;
-        game->pitch -= mouse.y * 0.15f;
-        if (game->pitch >  89.0f) game->pitch =  89.0f;
-        if (game->pitch < -89.0f) game->pitch = -89.0f;
-    }
-
-    /* 水平移動方向：前＝視角方向水平投影，右＝前×上（與視角一致） */
-    Vector3 fwd   = { sinf(game->yaw * DEG2RAD), 0.0f,
-                      cosf(game->yaw * DEG2RAD) };
-    Vector3 right = { -fwd.z, 0.0f, fwd.x };
-
-    Vector3 wish = { 0.0f, 0.0f, 0.0f };
-    if (IsKeyDown(KEY_W)) wish = Vector3Add(wish, fwd);
-    if (IsKeyDown(KEY_S)) wish = Vector3Subtract(wish, fwd);
-    if (IsKeyDown(KEY_D)) wish = Vector3Add(wish, right);
-    if (IsKeyDown(KEY_A)) wish = Vector3Subtract(wish, right);
-
-    /* 物理：重力、碰撞、行走、跳躍 */
-    Physics_Update(&game->body, game->world, dt, wish,
-                   IsKeyDown(KEY_SPACE));
-
-    /* 攝影機跟隨身體眼睛位置 */
-    Vector3 dir = CameraDir(game);
-    game->camera.position = Physics_EyePos(&game->body);
-    game->camera.target = Vector3Add(
-        game->camera.position, Vector3Normalize(dir));
-}
-
 /* 選取目標更新：自攝影機沿視角做 DDA 射線投射 */
 static void UpdateSelection(Game *game)
 {
-    Vector3 dir = CameraDir(game);
+    Vector3 dir = Player_Dir(&game->player);
     game->hasHit = Blocks_Raycast(game->world, game->camera.position, dir,
                                   MC_REACH_DIST, &game->hitBlock,
                                   &game->hitNormal);
@@ -206,7 +149,15 @@ static void UpdateInventory(Game *game)
 
 static void UpdatePlaying(Game *game, float dt)
 {
-    UpdatePlayer(game, dt);
+    /* 玩家：視角＋物理＋頭部搖晃（feat/player） */
+    Player_Update(&game->player, game->world, dt);
+
+    /* 攝影機跟隨玩家眼睛位置與視角 */
+    Vector3 dir = Player_Dir(&game->player);
+    game->camera.position = Player_CamPos(&game->player);
+    game->camera.target = Vector3Add(
+        game->camera.position, Vector3Normalize(dir));
+
     UpdateSelection(game);
     UpdateBlockInteraction(game);
     UpdateInventory(game);
@@ -263,7 +214,7 @@ static void DrawHud(const Game *game)
 
     /* 狀態列 */
     DrawRectangle(0, 0, MC_SCREEN_WIDTH, 26, (Color){ 0, 0, 0, 140 });
-    DrawText(TextFormat("%s v%s  |  FPS: %d  |  WASD:移動  Space:跳躍  左鍵:破壞  右鍵:放置  1-9/滾輪:選方塊  Alt按住:暫停視角  ESC:離開",
+    DrawText(TextFormat("%s v%s  |  FPS: %d  |  WASD:移動  Shift:疾跑  Space:跳躍  左鍵:破壞  右鍵:放置  1-9/滾輪:選方塊  Alt按住:暫停視角  ESC:離開",
                         MC_NAME, MC_VERSION, GetFPS()),
              8, 5, 16, RAYWHITE);
 

@@ -19,15 +19,14 @@ mingw32-make clean  # 清除編譯產物
 
 | 按鍵 | 功能 |
 |------|------|
-| `W A S D` | 移動（除錯攝影機） |
+| `W A S D` | 移動 |
 | 滑鼠 | 視角 |
-| `Space` / `Ctrl` | 上升 / 下降 |
-| `Shift` | 加速 |
+| `Shift` | 疾跑 |
+| `Space` | 跳躍 |
 | `Alt`（按住） | 暫停視角（游標自由移動） |
 | 左鍵 | 破壞選取方塊 |
 | 右鍵 | 放置方塊 |
 | `1`–`9` / 滾輪 | 切換快捷列方塊 |
-| `F` | 切換除錯攝影機 |
 | `ESC` | 離開 |
 
 ## 分支結構
@@ -58,6 +57,7 @@ blocks.h / blocks.c 方塊系統：定義、Chunk 儲存、射線投射、物品
 worldgen.h / worldgen.c 世界生成：value noise 地形、水層、樹木
 rendering.h / rendering.c chunk mesh 渲染：面剔除、定向明暗、髒標記重建
 physics.h / physics.c 玩家物理：重力、跳躍、AABB 逐軸碰撞、行走
+player.h / player.c   玩家控制：視角、行走疾跑跳躍、頭部搖晃
 main.c             進入點（只呼叫 Core_Run）
 Makefile           建置腳本（多檔編譯，自動檢測 Windows/Linux）
 external/raylib/   raylib 6.2

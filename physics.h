@@ -38,12 +38,13 @@ void Physics_Init(PhysicsBody *body, float x, float y, float z);
 
 /*
  * 推進物理一個時間步：
- *   wish   - 水平期望移動方向（y 分量忽略；長度 > 1 時正規化）
+ *   wish     - 水平期望移動方向（y 分量忽略；長度 > 1 時正規化）
  *   wantJump - 本幀是否按下跳躍（僅 grounded 時生效）
+ *   speed    - 水平目標速度（格／秒；行走／疾跑由呼叫端決定）
  * dt 上限截為 1/20 秒，內部再子步進防止高速穿透。
  */
 void Physics_Update(PhysicsBody *body, const BlockWorld *world,
-                    float dt, Vector3 wish, bool wantJump);
+                    float dt, Vector3 wish, bool wantJump, float speed);
 
 /* 眼睛（攝影機）位置：頭頂下方 PHYSICS_EYE_OFFSET 處 */
 Vector3 Physics_EyePos(const PhysicsBody *body);

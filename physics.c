@@ -179,7 +179,7 @@ void Physics_Init(PhysicsBody *body, float x, float y, float z)
 }
 
 void Physics_Update(PhysicsBody *b, const BlockWorld *w,
-                    float dt, Vector3 wish, bool wantJump)
+                    float dt, Vector3 wish, bool wantJump, float speed)
 {
     if (dt <= 0.0f) return;
     if (dt > PHYSICS_MAX_DT) dt = PHYSICS_MAX_DT;
@@ -199,8 +199,8 @@ void Physics_Update(PhysicsBody *b, const BlockWorld *w,
         wlen = 1.0f;
     }
 
-    float tx = wish.x * MC_WALK_SPEED;
-    float tz = wish.z * MC_WALK_SPEED;
+    float tx = wish.x * speed;
+    float tz = wish.z * speed;
     if (wlen > 0.0f || b->grounded) {
         float accel = (b->grounded ? PHYSICS_ACCEL_GROUND
                                    : PHYSICS_ACCEL_AIR) * dt;
