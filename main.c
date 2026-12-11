@@ -4,6 +4,8 @@
  * 目前內容：
  *   - 初始化視窗與 3D 攝影機
  *   - 建立一塊示範地面與幾顆方塊
+ *   - 游標控制：預設隱藏游標並鎖定（無限轉視角），
+ *     按住 Alt 時才顯示游標
  *   - 主迴圈：處理工序 -> 更新 -> 繪製
  *
  * 之後的世界生成、方塊系統、玩家控制等
@@ -19,6 +21,7 @@
 typedef struct Game {
     GameState state;
     bool      debugCam;      /* 除錯自由飛行攝影機 */
+    bool      cursorShown;   /* Alt 按住時游標可見（解鎖） */
     Camera3D  camera;
     float     yaw;
     float     pitch;
@@ -60,6 +63,10 @@ static void InitGame(Game *game)
     game->yaw     = 0.0f;
     game->pitch   = -20.0f;
 
+    /* 預設鎖定游標：隱藏游標 + 啟用相對滑鼠移動（無限轉視角） */
+    DisableCursor();
+    game->cursorShown = false;
+
     game->camera = (Camera3D){
         .position = (Vector3){ 8.0f, 6.0f, 8.0f },
         .target   = (Vector3){ 0.0f, 1.0f, 0.0f },
@@ -83,14 +90,31 @@ static void UpdateGame(Game *game, float dt)
 
     if (game->state != STATE_PLAYING) return;
 
+    /* --- 游標控制：預設隱藏游標並鎖定（無限轉視角），
+     *     按住 Alt（左右均可）時解鎖游標並顯示 --- */
+    bool altHeld = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
+    bool cursorToggled = (altHeld != game->cursorShown);
+
+    if (cursorToggled) {
+        if (altHeld) EnableCursor();   /* Alt 按住：顯示游標 */
+        else         DisableCursor();  /* Alt 放開：隱藏並鎖定游標 */
+        game->cursorShown = altHeld;
+        /* 切換當幀跳過視角更新：Enable/DisableCursor 會把游標重置到
+         * 視窗中心，若直接讀 GetMouseDelta() 會產生大幅跳動 */
+    }
+
     /* --- 除錯用自由飛行攝影機（WASD + 滑鼠） --- */
     if (game->debugCam) {
-        /* 滑鼠控制視角（向右移→視角向右，向上移→視角向上） */
-        Vector2 mouse = GetMouseDelta();
-        game->yaw   -= mouse.x * 0.15f;
-        game->pitch -= mouse.y * 0.15f;
-        if (game->pitch >  89.0f) game->pitch =  89.0f;
-        if (game->pitch < -89.0f) game->pitch = -89.0f;
+        /* 滑鼠控制視角（向右移→視角向右，向上移→視角向上）。
+         * Alt 按住（游標顯示）或游標切換當幀時跳過，避免游標被重置
+         * 到視窗中心造成視角大幅跳動。 */
+        if (!altHeld && !cursorToggled) {
+            Vector2 mouse = GetMouseDelta();
+            game->yaw   -= mouse.x * 0.15f;
+            game->pitch -= mouse.y * 0.15f;
+            if (game->pitch >  89.0f) game->pitch =  89.0f;
+            if (game->pitch < -89.0f) game->pitch = -89.0f;
+        }
 
         /* 視角方向向量 */
         Vector3 dir = {
@@ -158,7 +182,7 @@ static void DrawGame(const Game *game)
     /* --- HUD --- */
     DrawRectangle(0, MC_SCREEN_HEIGHT - 28, MC_SCREEN_WIDTH, 28,
                   (Color){ 0, 0, 0, 140 });
-    DrawText(TextFormat("%s v%s  |  FPS: %d  |  F: 切換攝影機  ESC: 離開",
+    DrawText(TextFormat("%s v%s  |  FPS: %d  |  F: 切換攝影機  Alt: 顯示游標  ESC: 離開",
                         MC_NAME, MC_VERSION, GetFPS()),
              8, MC_SCREEN_HEIGHT - 22, 16, RAYWHITE);
 
