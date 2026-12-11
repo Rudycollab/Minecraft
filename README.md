@@ -56,6 +56,7 @@ Minecraft.h        共用工標頭（常數、型別、列舉）
 core.h / core.c    核心引擎：視窗、主迴圈、遊戲狀態機
 blocks.h / blocks.c 方塊系統：定義、Chunk 儲存、射線投射、物品欄
 worldgen.h / worldgen.c 世界生成：value noise 地形、水層、樹木
+rendering.h / rendering.c chunk mesh 渲染：面剔除、定向明暗、髒標記重建
 main.c             進入點（只呼叫 Core_Run）
 Makefile           建置腳本（多檔編譯，自動檢測 Windows/Linux）
 external/raylib/   raylib 6.2
