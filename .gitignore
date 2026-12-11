@@ -1,0 +1,14 @@
+# 編譯產物
+*.o
+minecraft.exe
+/raylib.dll
+
+# 編輯器/系統暫存
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+
+# OpenCode 工具設定（非專案原始碼）
+opencode.jsonc

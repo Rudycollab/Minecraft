@@ -1,0 +1,55 @@
+# Minecraft C
+
+用 **C 語言**（搭配 [raylib](https://www.raylib.com/)）製作的 Minecraft 風格遊戲。
+
+## 環境需求
+
+- MinGW-w64（gcc）
+- raylib 6.2（已內含於 `external/raylib/`）
+
+## 建置與執行
+
+```sh
+mingw32-make        # 編譯，產生 minecraft.exe
+mingw32-make run    # 執行
+mingw32-make clean  # 清除編譯產物
+```
+
+## 操作
+
+| 按鍵 | 功能 |
+|------|------|
+| `W A S D` | 移動（除錯攝影機） |
+| 滑鼠 | 視角 |
+| `Space` / `Ctrl` | 上升 / 下降 |
+| `Shift` | 加速 |
+| `F` | 切換除錯攝影機 |
+| `ESC` | 離開 |
+
+## 分支結構
+
+| 分支 | 功用 |
+|------|------|
+| `main` | 主線，僅放穩定可執行版本 |
+| `feat/core` | 核心引擎：遊戲迴圈、狀態機 |
+| `feat/rendering` | 渲染系統：chunk 繪製、光照 |
+| `feat/world-gen` | 世界生成：地形、Noise |
+| `feat/blocks` | 方塊系統：放置、破壞、物品欄 |
+| `feat/player` | 玩家控制：移動、碰撞、第一人稱 |
+| `feat/physics` | 物理：重力、碰撞偵測 |
+| `feat/crafting` | 合成系統 |
+| `feat/mobs` | 生物：生成、AI |
+| `feat/save-load` | 存檔系統 |
+| `feat/gui` | 介面：HUD、選單 |
+| `feat/audio` | 聲音系統 |
+| `feat/network` | 多人連線 |
+| `docs` | 文件 |
+
+## 專案結構
+
+```
+Minecraft.h        共用工標頭（常數、型別、列舉）
+main.c             進入點與主迴圈骨架
+Makefile           建置腳本
+external/raylib/   raylib 6.2（MinGW-w64 版）
+```

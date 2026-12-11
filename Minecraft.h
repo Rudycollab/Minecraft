@@ -1,0 +1,104 @@
+/*
+ * Minecraft.h - 共用工標頭檔
+ *
+ * 所有子系統（渲染、世界生成、方塊、玩家、物理...）
+ * 皆由此檔案取得專案常數、型別定義與版本資訊。
+ */
+#ifndef MINECRAFT_H
+#define MINECRAFT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* ============================================================
+ * 專案資訊
+ * ============================================================ */
+#define MC_NAME        "Minecraft C"
+#define MC_VERSION     "0.1.0"
+#define MC_VERSION_MAJOR 0
+#define MC_VERSION_MINOR 1
+#define MC_VERSION_PATCH 0
+
+/* ============================================================
+ * 遊戲常數
+ * ============================================================ */
+/* 視窗 */
+#define MC_SCREEN_WIDTH   1280
+#define MC_SCREEN_HEIGHT  720
+#define MC_TARGET_FPS     60
+
+/* 世界 */
+#define MC_CHUNK_SIZE     16    /* chunk 水平邊長（格） */
+#define MC_CHUNK_HEIGHT   256   /* chunk 垂直高度（格） */
+#define MC_WORLD_RADIUS   4     /* 初始載入 chunk 半徑 */
+#define MC_BLOCK_SIZE     1.0f  /* 單一方塊邊長（世界單位） */
+
+/* 物理 */
+#define MC_GRAVITY        32.0f   /* 重力加速度（格/秒^2） */
+#define MC_JUMP_SPEED     9.0f    /* 跳躍初速（格/秒） */
+#define MC_WALK_SPEED     4.3f    /* 行走速度（格/秒） */
+#define MC_SPRINT_SPEED   5.6f    /* 疾跑速度（格/秒） */
+
+/* 渲染 */
+#define MC_FOG_START      40.0f   /* 迷霧起始距離 */
+#define MC_FOG_END        120.0f  /* 迷霧結束距離 */
+#define MC_RENDER_DIST    8       /* 渲染距離（chunk 數） */
+
+/* 玩家 */
+#define MC_PLAYER_HEIGHT  1.8f
+#define MC_PLAYER_WIDTH   0.6f
+#define MC_REACH_DIST     5.0f    /* 方塊互動距離 */
+
+/* ============================================================
+ * 基礎型別
+ * ============================================================ */
+typedef uint8_t  u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t   i8;
+typedef int16_t  i16;
+typedef int32_t  i32;
+typedef int64_t  i64;
+
+/* 二維/三維向量 */
+typedef struct Vec2 {
+    float x, y;
+} Vec2;
+
+typedef struct Vec3 {
+    float x, y, z;
+} Vec3;
+
+/* 方塊座標（整數格位） */
+typedef struct BlockPos {
+    int x, y, z;
+} BlockPos;
+
+/* ============================================================
+ * 方塊列舉（之後轉移到 feat/blocks 分支擴充）
+ * ============================================================ */
+typedef enum BlockID {
+    BLOCK_AIR        = 0,
+    BLOCK_STONE      = 1,
+    BLOCK_GRASS      = 2,
+    BLOCK_DIRT       = 3,
+    BLOCK_SAND       = 4,
+    BLOCK_WOOD       = 5,
+    BLOCK_LEAVES     = 6,
+    BLOCK_WATER      = 7,
+    BLOCK_LAVA       = 8,
+    BLOCK_BEDROCK    = 9,
+} BlockID;
+
+/* ============================================================
+ * 遊戲狀態列舉
+ * ============================================================ */
+typedef enum GameState {
+    STATE_MENU,
+    STATE_PLAYING,
+    STATE_PAUSED,
+    STATE_QUIT,
+} GameState;
+
+#endif /* MINECRAFT_H */
