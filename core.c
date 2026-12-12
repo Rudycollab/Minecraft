@@ -10,7 +10,8 @@
  *
  * 註：玩家控制已模組化（player.c，feat/player：視角、行走、疾跑、
  * 跳躍、頭部搖晃）；物理核心在 physics.c（feat/physics）。
- * HUD／快捷列／準星由 feat/gui 接手。
+ * HUD／快捷列／準星、主選單與暫停選單在 gui.c（feat/gui）；
+ * 啟動後先進主選單，ESC 於遊戲中切換暫停選單。
  * 地形生成已接入（worldgen.c，feat/world-gen）；
  * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
  * 存檔／讀檔已接入（save.c，feat/save-load）：啟動時自動載入、
@@ -23,6 +24,7 @@
 #include "rendering.h"
 #include "player.h"
 #include "save.h"
+#include "gui.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -41,6 +43,8 @@ typedef struct Game {
     bool        hasHit;        /* 是否正選取到方塊 */
     BlockPos    hitBlock;      /* 選取中方塊座標 */
     Vector3     hitNormal;     /* 選取方塊被進入的面（放置往外推用） */
+    bool        noSave;        /* 不存檔離開（暫停選單選擇） */
+    bool        cursorCaptured; /* 游標目前是否已鎖定（PLAYING 時） */
 } Game;
 
 /* ============================================================
@@ -51,7 +55,12 @@ static void InitGame(Game *game)
     InitWindow(MC_SCREEN_WIDTH, MC_SCREEN_HEIGHT, MC_NAME);
     SetTargetFPS(MC_TARGET_FPS);
 
-    game->state = STATE_PLAYING;
+    /* UI 字型（feat/gui）：外部fonts/ui.ttf，失敗退回預設字型 */
+    Gui_LoadFont("external/fonts/ui.ttf");
+
+    game->state = STATE_MENU;
+    game->noSave = false;
+    game->cursorCaptured = false;
 
     game->world = BlockWorld_Create();
     /* 地形生成（feat/world-gen）：初始載入 3x3 chunk */
@@ -81,14 +90,18 @@ static void InitGame(Game *game)
     };
 }
 
-static void ShutdownGame(Game *game)
+static void ShutdownGame(Game *game, bool doSave)
 {
-    /* 自動存檔（feat/save-load）：正常離開（ESC／關閉視窗）前儲存 */
-    if (Save_Game(SAVE_FILE, game->world, &game->player, &game->inv))
-        TraceLog(LOG_INFO, "已儲存：%s", SAVE_FILE);
-    else
-        TraceLog(LOG_WARNING, "存檔失敗：%s", SAVE_FILE);
+    /* 存檔（feat/save-load）：離開時儲存；
+     * 暫停選單「不存檔離開」時跳過，其餘（關閉視窗／選單離開）皆存 */
+    if (doSave) {
+        if (Save_Game(SAVE_FILE, game->world, &game->player, &game->inv))
+            TraceLog(LOG_INFO, "已儲存：%s", SAVE_FILE);
+        else
+            TraceLog(LOG_WARNING, "存檔失敗：%s", SAVE_FILE);
+    }
 
+    Gui_UnloadFont();
     Rendering_Destroy(game->renderer);
     BlockWorld_Destroy(game->world);
     CloseWindow();
@@ -165,6 +178,24 @@ static void UpdateInventory(Game *game)
     }
 }
 
+/* 進入遊玩狀態：清除選單期間累積的滑鼠移動量，避免視角突跳 */
+static void EnterPlaying(Game *game)
+{
+    game->state = STATE_PLAYING;
+    GetMouseDelta();
+}
+
+/* 依狀態同步游標：PLAYING 鎖定（第一人稱視角），選單／暫停解鎖 */
+static void SyncCursor(Game *game)
+{
+    bool want = (game->state == STATE_PLAYING);
+    if (want != game->cursorCaptured) {
+        game->cursorCaptured = want;
+        if (want) DisableCursor();
+        else      EnableCursor();
+    }
+}
+
 static void UpdatePlaying(Game *game, float dt)
 {
     /* 玩家：視角＋物理＋頭部搖晃（feat/player） */
@@ -180,8 +211,8 @@ static void UpdatePlaying(Game *game, float dt)
     UpdateBlockInteraction(game);
     UpdateInventory(game);
 
-    /* ESC 離開 */
-    if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_QUIT;
+    /* ESC 暫停（feat/gui：暫停選單） */
+    if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_PAUSED;
 }
 
 static void UpdateGame(Game *game, float dt)
@@ -191,7 +222,8 @@ static void UpdateGame(Game *game, float dt)
             UpdatePlaying(game, dt);
             break;
         case STATE_PAUSED:
-            /* feat/gui：這裡實作暫停選單互動 */
+            /* ESC 繼續（feat/gui：選單按鈕於繪製階段處理） */
+            if (IsKeyPressed(KEY_ESCAPE)) EnterPlaying(game);
             break;
         case STATE_MENU:
         case STATE_QUIT:
@@ -203,46 +235,6 @@ static void UpdateGame(Game *game, float dt)
 /* ============================================================
  * 繪製：狀態機分派
  * ============================================================ */
-
-/* 【暫置】HUD：快捷列＋狀態列＋十字準星（feat/gui 接手） */
-static void DrawHud(const Game *game)
-{
-    /* 快捷列 */
-    const int slotSize = 44;
-    const int gap      = 4;
-    const int totalW   = INV_SLOT_COUNT * slotSize + (INV_SLOT_COUNT - 1) * gap;
-    /* 以實際螢幕尺寸繪製，修正全螢幕／最大化時 HUD 偏移 */
-    const int sw = GetScreenWidth();
-    const int sh = GetScreenHeight();
-    const int startX   = (sw - totalW) / 2;
-    const int barY     = sh - slotSize - 14;
-
-    for (int i = 0; i < INV_SLOT_COUNT; i++) {
-        int x = startX + i * (slotSize + gap);
-        DrawRectangle(x, barY, slotSize, slotSize, (Color){ 0, 0, 0, 150 });
-        DrawRectangle(x + 6, barY + 6, slotSize - 12, slotSize - 12,
-                      Blocks_Color(game->inv.slots[i]));
-        DrawText(TextFormat("%d", i + 1), x + 3, barY + 2, 12,
-                 (Color){ 220, 220, 220, 255 });
-        if (i == game->inv.selected)
-            DrawRectangleLines(x - 2, barY - 2, slotSize + 4, slotSize + 4,
-                               YELLOW);
-    }
-
-    /* 目前選取方塊名稱 */
-    DrawText(Blocks_Name(Inv_SelectedBlock(&game->inv)),
-             startX, barY - 24, 16, RAYWHITE);
-
-    /* 狀態列 */
-    DrawRectangle(0, 0, sw, 26, (Color){ 0, 0, 0, 140 });
-    DrawText(TextFormat("%s v%s  |  FPS: %d  |  WASD:移動  Shift:疾跑  Space:跳躍  左鍵:破壞  右鍵:放置  1-9/滾輪:選方塊  Alt按住:暫停視角  ESC:離開",
-                        MC_NAME, MC_VERSION, GetFPS()),
-             8, 5, 16, RAYWHITE);
-
-    /* 十字準星 */
-    DrawLine(sw / 2 - 8, sh / 2, sw / 2 + 8, sh / 2, WHITE);
-    DrawLine(sw / 2, sh / 2 - 8, sw / 2, sh / 2 + 8, WHITE);
-}
 
 static void DrawPlaying(const Game *game)
 {
@@ -263,21 +255,57 @@ static void DrawPlaying(const Game *game)
         }
 
     EndMode3D();
-
-    DrawHud(game);
 }
 
-static void DrawGame(const Game *game)
+/* 繪製 HUD（feat/gui） */
+static void DrawHudOverlay(const Game *game)
+{
+    const GuiHudData hud = {
+        .inv    = &game->inv,
+        .player = &game->player,
+        .fps    = GetFPS(),
+    };
+    Gui_DrawHud(&hud);
+}
+
+static void DrawGame(Game *game)
 {
     switch (game->state) {
         case STATE_PLAYING:
             DrawPlaying(game);
+            DrawHudOverlay(game);
             break;
-        case STATE_PAUSED:
+        case STATE_PAUSED: {
             DrawPlaying(game);
-            /* feat/gui：這裡畫暫停覆蓋層 */
+            DrawHudOverlay(game);
+            /* 暫停選單（feat/gui）：按鈕點擊於此幀處理 */
+            GuiMenuResult r = Gui_DrawPauseMenu();
+            switch (r) {
+                case GUI_MENU_CONTINUE:
+                    EnterPlaying(game);
+                    break;
+                case GUI_MENU_SAVE_QUIT:
+                    game->state = STATE_QUIT; /* 離開時自動存檔 */
+                    break;
+                case GUI_MENU_QUIT:
+                    game->noSave = true;
+                    game->state = STATE_QUIT;
+                    break;
+                default:
+                    break;
+            }
             break;
-        case STATE_MENU:
+        }
+        case STATE_MENU: {
+            DrawPlaying(game);
+            /* 主選單（feat/gui） */
+            GuiMenuResult r = Gui_DrawMainMenu();
+            if (r == GUI_MENU_CONTINUE)
+                EnterPlaying(game);
+            else if (r == GUI_MENU_QUIT)
+                game->state = STATE_QUIT;
+            break;
+        }
         case STATE_QUIT:
         default:
             break;
@@ -301,7 +329,10 @@ void Core_Run(void)
             ClearBackground((Color){ 135, 190, 255, 255 }); /* 天空藍 */
             DrawGame(&game);
         EndDrawing();
+
+        SyncCursor(&game);
     }
 
-    ShutdownGame(&game);
+    /* 關閉視窗／選單離開：自動存檔；「不存檔離開」除外 */
+    ShutdownGame(&game, !game.noSave);
 }

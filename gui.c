@@ -1,0 +1,212 @@
+/*
+ * gui.c - 圖形介面實作（feat/gui）
+ *
+ * 實作要點：
+ *   - 字型：LoadFont 載入 external/fonts/ui.ttf（Noto Sans TC 子集）；
+ *     載入失敗退回 GetFontDefault()，遊戲仍可執行（中文顯示為豆腐）。
+ *   - HUD：快捷列、狀態列（含玩家座標）、十字準星，全部以 UI 字型繪製。
+ *   - 選單：主選單（開始／結束）與暫停選單（繼續／存檔並離開／不存檔離開），
+ *     以矩形按鈕偵測滑鼠懸停與左鍵點擊。
+ *
+ * 依賴方向：core -> gui -> blocks/player（只讀）。
+ */
+#include "gui.h"
+#include "raylib.h"
+
+/* ============================================================
+ * 字型與文字工具
+ * ============================================================ */
+
+static Font guiFont;      /* 實際使用字型（載入失敗時為預設字型） */
+static bool guiFontLoaded; /* guiFont 是否為外部載入（ unload 判斷用） */
+
+void Gui_LoadFont(const char *path)
+{
+    guiFont = LoadFont(path);
+    guiFontLoaded = (guiFont.texture.id > 0);
+    if (!guiFontLoaded) {
+        TraceLog(LOG_WARNING, "UI 字型載入失敗，改用預設字型：%s", path);
+        guiFont = GetFontDefault();
+    } else {
+        TraceLog(LOG_INFO, "UI 字型已載入：%s", path);
+    }
+}
+
+void Gui_UnloadFont(void)
+{
+    if (guiFontLoaded) UnloadFont(guiFont);
+    guiFontLoaded = false;
+}
+
+/* 以 UI 字型繪製文字（position 為左上角） */
+static void Gui_Text(const char *text, int x, int y, int size, Color color)
+{
+    DrawTextEx(guiFont, text, (Vector2){ (float)x, (float)y },
+               (float)size, 1.0f, color);
+}
+
+/* UI 字型文字像素寬度 */
+static int Gui_TextWidth(const char *text, int size)
+{
+    return (int)MeasureTextEx(guiFont, text, (float)size, 1.0f).x;
+}
+
+/* 置中繪製文字 */
+static void Gui_TextCenter(const char *text, int cx, int y, int size, Color color)
+{
+    Gui_Text(text, cx - Gui_TextWidth(text, size) / 2, y, size, color);
+}
+
+/* ============================================================
+ * 按鈕
+ * ============================================================ */
+
+typedef struct GuiButton {
+    Rectangle rect;
+    const char *label;
+    int fontSize;
+} GuiButton;
+
+/* 繪製按鈕並回傳是否被左鍵點擊 */
+static bool Gui_Button(GuiButton b)
+{
+    bool hover = CheckCollisionPointRec(GetMousePosition(), b.rect);
+
+    Color bg = hover ? (Color){ 180, 180, 180, 220 }
+                     : (Color){ 90, 90, 90, 220 };
+    DrawRectangleRec(b.rect, bg);
+    DrawRectangleLinesEx(b.rect, 2.0f, hover ? WHITE : (Color){ 200, 200, 200, 255 });
+
+    Color fg = hover ? BLACK : RAYWHITE;
+    int tw = Gui_TextWidth(b.label, b.fontSize);
+    Gui_Text(b.label,
+             (int)(b.rect.x + (b.rect.width - tw) / 2),
+             (int)(b.rect.y + (b.rect.height - b.fontSize) / 2 - 2),
+             b.fontSize, fg);
+
+    return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* ============================================================
+ * HUD
+ * ============================================================ */
+
+void Gui_DrawHud(const GuiHudData *data)
+{
+    /* 以實際螢幕尺寸繪製，修正全螢幕／最大化時 HUD 偏移 */
+    const int sw = GetScreenWidth();
+    const int sh = GetScreenHeight();
+
+    /* ---- 快捷列 ---- */
+    const int slotSize = 44;
+    const int gap      = 4;
+    const int totalW   = INV_SLOT_COUNT * slotSize + (INV_SLOT_COUNT - 1) * gap;
+    const int startX   = (sw - totalW) / 2;
+    const int barY     = sh - slotSize - 14;
+
+    for (int i = 0; i < INV_SLOT_COUNT; i++) {
+        int x = startX + i * (slotSize + gap);
+        DrawRectangle(x, barY, slotSize, slotSize, (Color){ 0, 0, 0, 150 });
+        DrawRectangle(x + 6, barY + 6, slotSize - 12, slotSize - 12,
+                      Blocks_Color(data->inv->slots[i]));
+        Gui_Text(TextFormat("%d", i + 1), x + 3, barY + 2, 12,
+                 (Color){ 220, 220, 220, 255 });
+        if (i == data->inv->selected)
+            DrawRectangleLines(x - 2, barY - 2, slotSize + 4, slotSize + 4,
+                               YELLOW);
+    }
+
+    /* 目前選取方塊名稱 */
+    Gui_Text(Blocks_Name(Inv_SelectedBlock(data->inv)),
+             startX, barY - 26, 18, RAYWHITE);
+
+    /* ---- 狀態列 ---- */
+    const int barH = 30;
+    DrawRectangle(0, 0, sw, barH, (Color){ 0, 0, 0, 140 });
+    const Player *p = data->player;
+    Gui_Text(TextFormat(MC_NAME " v%s  |  FPS: %d  |  座標: %.0f %.0f %.0f",
+                        MC_VERSION, data->fps,
+                        p->body.pos.x, p->body.pos.y, p->body.pos.z),
+             8, (barH - 16) / 2, 16, RAYWHITE);
+
+    /* ---- 十字準星 ---- */
+    DrawLine(sw / 2 - 8, sh / 2, sw / 2 + 8, sh / 2, WHITE);
+    DrawLine(sw / 2, sh / 2 - 8, sw / 2, sh / 2 + 8, WHITE);
+}
+
+/* ============================================================
+ * 主選單
+ * ============================================================ */
+
+GuiMenuResult Gui_DrawMainMenu(void)
+{
+    const int sw = GetScreenWidth();
+    const int sh = GetScreenHeight();
+
+    /* 半透明覆蓋層 */
+    DrawRectangle(0, 0, sw, sh, (Color){ 0, 0, 0, 170 });
+
+    /* 標題與版本 */
+    Gui_TextCenter(MC_NAME, sw / 2, sh / 2 - 200, 56, RAYWHITE);
+    Gui_TextCenter(TextFormat("v%s", MC_VERSION), sw / 2, sh / 2 - 130, 20,
+                   (Color){ 200, 200, 200, 255 });
+
+    /* 按鈕 */
+    const int bw = 260, bh = 52, bgap = 16;
+    const int bx = (sw - bw) / 2;
+    int by = sh / 2 - 60;
+
+    if (Gui_Button((GuiButton){ { bx, by, bw, bh }, "開始遊戲", 20 }))
+        return GUI_MENU_CONTINUE;
+    by += bh + bgap;
+    if (Gui_Button((GuiButton){ { bx, by, bw, bh }, "結束遊戲", 20 }))
+        return GUI_MENU_QUIT;
+
+    /* 操作說明 */
+    const char *help[] = {
+        "WASD 移動    Shift 疾跑    Space 跳躍",
+        "滑鼠 視角    左鍵 破壞    右鍵 放置",
+        "1-9 / 滾輪 選方塊    Alt 按住 暫停視角    ESC 暫停",
+    };
+    for (int i = 0; i < 3; i++)
+        Gui_TextCenter(help[i], sw / 2, sh / 2 + 90 + i * 28, 16,
+                       (Color){ 220, 220, 220, 255 });
+
+    return GUI_MENU_NONE;
+}
+
+/* ============================================================
+ * 暫停選單
+ * ============================================================ */
+
+GuiMenuResult Gui_DrawPauseMenu(void)
+{
+    const int sw = GetScreenWidth();
+    const int sh = GetScreenHeight();
+
+    /* 半透明覆蓋層 */
+    DrawRectangle(0, 0, sw, sh, (Color){ 0, 0, 0, 150 });
+
+    /* 標題 */
+    Gui_TextCenter("遊戲暫停", sw / 2, sh / 2 - 190, 44, RAYWHITE);
+
+    /* 按鈕 */
+    const int bw = 260, bh = 52, bgap = 16;
+    const int bx = (sw - bw) / 2;
+    int by = sh / 2 - 80;
+
+    if (Gui_Button((GuiButton){ { bx, by, bw, bh }, "繼續遊戲", 20 }))
+        return GUI_MENU_CONTINUE;
+    by += bh + bgap;
+    if (Gui_Button((GuiButton){ { bx, by, bw, bh }, "存檔並離開", 20 }))
+        return GUI_MENU_SAVE_QUIT;
+    by += bh + bgap;
+    if (Gui_Button((GuiButton){ { bx, by, bw, bh }, "不存檔離開", 20 }))
+        return GUI_MENU_QUIT;
+
+    /* 提示 */
+    Gui_TextCenter("ESC 繼續", sw / 2, by + 24, 16,
+                   (Color){ 200, 200, 200, 255 });
+
+    return GUI_MENU_NONE;
+}
