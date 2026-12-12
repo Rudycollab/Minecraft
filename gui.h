@@ -1,0 +1,57 @@
+/*
+ * gui.h - 圖形介面（feat/gui）
+ *
+ * 職責：
+ *   - UI 字型載入（external/fonts/ui.ttf，Noto Sans TC 子集）
+ *   - HUD：快捷列＋狀態列＋十字準星（自 core.c 移入）
+ *   - 主選單（STATE_MENU）：開始遊戲／結束遊戲＋操作說明
+ *   - 暫停選單（STATE_PAUSED）：繼續／存檔並離開／不存檔離開
+ *
+ * 依賴方向：core -> gui -> blocks/player（只讀資料，不觸碰遊戲邏輯）。
+ */
+#ifndef GUI_H
+#define GUI_H
+
+#include "Minecraft.h"
+#include "blocks.h"
+#include "player.h"
+#include "raylib.h"
+
+/* ============================================================
+ * 字型
+ * ============================================================ */
+
+/* 載入 UI 字型；失敗時退回 raylib 預設字型（主控台警告） */
+void Gui_LoadFont(const char *path);
+void Gui_UnloadFont(void);
+
+/* ============================================================
+ * HUD（遊玩時繪製）
+ * ============================================================ */
+
+typedef struct GuiHudData {
+    const Inventory *inv;    /* 快捷列物品欄 */
+    const Player    *player; /* 玩家（狀態列顯示座標） */
+    int fps;
+} GuiHudData;
+
+void Gui_DrawHud(const GuiHudData *data);
+
+/* ============================================================
+ * 選單
+ * ============================================================ */
+
+typedef enum GuiMenuResult {
+    GUI_MENU_NONE = 0,   /* 本幀無操作 */
+    GUI_MENU_CONTINUE,   /* 繼續（回到遊戲） */
+    GUI_MENU_SAVE_QUIT,  /* 存檔並離開 */
+    GUI_MENU_QUIT,       /* 結束（不存檔／主選單結束） */
+} GuiMenuResult;
+
+/* 主選單覆蓋層（背景已繪製世界場景）；回傳玩家選擇 */
+GuiMenuResult Gui_DrawMainMenu(void);
+
+/* 暫停選單覆蓋層（背景已繪製世界場景＋HUD）；回傳玩家選擇 */
+GuiMenuResult Gui_DrawPauseMenu(void);
+
+#endif /* GUI_H */
