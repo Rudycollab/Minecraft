@@ -11,6 +11,7 @@
  * 依賴方向：core -> gui -> blocks/player（只讀）。
  */
 #include "gui.h"
+#include "ui_codepoints.h"
 #include "raylib.h"
 
 /* ============================================================
@@ -22,7 +23,9 @@ static bool guiFontLoaded; /* guiFont 是否為外部載入（ unload 判斷用�
 
 void Gui_LoadFont(const char *path)
 {
-    guiFont = LoadFont(path);
+    /* 注意：LoadFont() 只載入預設 ASCII 字符集（95 字形），
+     * 中文會變成 "?"；必須用 LoadFontEx() 明確傳入 UI 碼位表 */
+    guiFont = LoadFontEx(path, 64, UI_CODEPOINTS, UI_CODEPOINT_COUNT);
     guiFontLoaded = (guiFont.texture.id > 0);
     if (!guiFontLoaded) {
         TraceLog(LOG_WARNING, "UI 字型載入失敗，改用預設字型：%s", path);
