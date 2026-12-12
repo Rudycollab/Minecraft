@@ -16,6 +16,7 @@
  * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
  * 存檔／讀檔已接入（save.c，feat/save-load）：啟動時自動載入、
  * 離開時自動儲存。
+ * 視窗可調整大小／最大化（FLAG_WINDOW_RESIZABLE），F11 切換全螢幕。
  */
 #include "core.h"
 #include "Minecraft.h"
@@ -52,7 +53,14 @@ typedef struct Game {
  * ============================================================ */
 static void InitGame(Game *game)
 {
+    /* raylib 的 GLFW 後端預設 GLFW_RESIZABLE=FALSE，
+     * 視窗無法拖曳調整大小或最大化；
+     * 必須在 InitWindow 前宣告 FLAG_WINDOW_RESIZABLE */
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
     InitWindow(MC_SCREEN_WIDTH, MC_SCREEN_HEIGHT, MC_NAME);
+    /* raylib 預設 exitKey 為 ESC（直接關閉程式），
+     * 與「ESC 暫停」衝突；停用後改由視窗 X 按鈕或選單離開 */
+    SetExitKey(0);
     SetTargetFPS(MC_TARGET_FPS);
 
     /* UI 字型（feat/gui）：外部fonts/ui.ttf，失敗退回預設字型 */
@@ -217,6 +225,9 @@ static void UpdatePlaying(Game *game, float dt)
 
 static void UpdateGame(Game *game, float dt)
 {
+    /* F11 切換全螢幕（任何狀態皆可用） */
+    if (IsKeyPressed(KEY_F11)) ToggleFullscreen();
+
     switch (game->state) {
         case STATE_PLAYING:
             UpdatePlaying(game, dt);
@@ -226,6 +237,9 @@ static void UpdateGame(Game *game, float dt)
             if (IsKeyPressed(KEY_ESCAPE)) EnterPlaying(game);
             break;
         case STATE_MENU:
+            /* 主選單 ESC 直接離開（與點「結束遊戲」相同） */
+            if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_QUIT;
+            break;
         case STATE_QUIT:
         default:
             break;

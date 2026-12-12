@@ -170,8 +170,9 @@ GuiMenuResult Gui_DrawMainMenu(void)
         "WASD 移動    Shift 疾跑    Space 跳躍",
         "滑鼠 視角    左鍵 破壞    右鍵 放置",
         "1-9 / 滾輪 選方塊    Alt 按住 暫停視角    ESC 暫停",
+        "F11 全螢幕    視窗可自由縮放",
     };
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         Gui_TextCenter(help[i], sw / 2, sh / 2 + 90 + i * 28, 16,
                        (Color){ 220, 220, 220, 255 });
 
@@ -208,7 +209,7 @@ GuiMenuResult Gui_DrawPauseMenu(void)
         return GUI_MENU_QUIT;
 
     /* 提示 */
-    Gui_TextCenter("ESC 繼續", sw / 2, by + 24, 16,
+    Gui_TextCenter("ESC 繼續    F11 全螢幕", sw / 2, by + 24, 16,
                    (Color){ 200, 200, 200, 255 });
 
     return GUI_MENU_NONE;
