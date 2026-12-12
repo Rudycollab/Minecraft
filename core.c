@@ -16,6 +16,8 @@
  * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
  * 存檔／讀檔已接入（save.c，feat/save-load）：啟動時自動載入、
  * 離開時自動儲存。
+ * 音效已接入（audio.c，feat/audio）：程序化合成的方塊破壞／放置、
+ * 腳步、跳躍、落地與 UI 點擊音效。
  * 視窗可調整大小／最大化（FLAG_WINDOW_RESIZABLE），F11 切換全螢幕。
  */
 #include "core.h"
@@ -26,6 +28,7 @@
 #include "player.h"
 #include "save.h"
 #include "gui.h"
+#include "audio.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -46,6 +49,7 @@ typedef struct Game {
     Vector3     hitNormal;     /* 選取方塊被進入的面（放置往外推用） */
     bool        noSave;        /* 不存檔離開（暫停選單選擇） */
     bool        cursorCaptured; /* 游標目前是否已鎖定（PLAYING 時） */
+    float       stepTimer;      /* 腳步節奏計時器（feat/audio） */
 } Game;
 
 /* ============================================================
@@ -66,9 +70,13 @@ static void InitGame(Game *game)
     /* UI 字型（feat/gui）：外部fonts/ui.ttf，失敗退回預設字型 */
     Gui_LoadFont("external/fonts/ui.ttf");
 
+    /* 音效（feat/audio）：程序化合成的短音效；無音訊裝置時自動停用 */
+    Audio_Init();
+
     game->state = STATE_MENU;
     game->noSave = false;
     game->cursorCaptured = false;
+    game->stepTimer = 0.0f;
 
     game->world = BlockWorld_Create();
     /* 地形生成（feat/world-gen）：初始載入 3x3 chunk */
@@ -112,6 +120,7 @@ static void ShutdownGame(Game *game, bool doSave)
     Gui_UnloadFont();
     Rendering_Destroy(game->renderer);
     BlockWorld_Destroy(game->world);
+    Audio_Shutdown();
     CloseWindow();
 }
 
@@ -143,6 +152,7 @@ static void UpdateBlockInteraction(Game *game)
                            game->hitBlock.z, BLOCK_AIR);
             Rendering_MarkDirty(game->renderer,
                                 game->hitBlock.x, game->hitBlock.z);
+            Audio_PlayBreak(id);   /* 音效（feat/audio） */
         }
     }
 
@@ -162,10 +172,12 @@ static void UpdateBlockInteraction(Game *game)
                 == BLOCK_AIR &&
             !(target.x == camCell.x && target.y == camCell.y &&
               target.z == camCell.z)) {
+            BlockID placeId = Inv_SelectedBlock(&game->inv);
             BlockWorld_Set(game->world,
                            target.x, target.y, target.z,
-                           Inv_SelectedBlock(&game->inv));
+                           placeId);
             Rendering_MarkDirty(game->renderer, target.x, target.z);
+            Audio_PlayPlace(placeId);   /* 音效（feat/audio） */
         }
     }
 }
@@ -191,6 +203,7 @@ static void EnterPlaying(Game *game)
 {
     game->state = STATE_PLAYING;
     GetMouseDelta();
+    Audio_PlayUiClick();   /* 音效（feat/audio）：選單確認反饋 */
 }
 
 /* 依狀態同步游標：PLAYING 鎖定（第一人稱視角），選單／暫停解鎖 */
@@ -206,8 +219,33 @@ static void SyncCursor(Game *game)
 
 static void UpdatePlaying(Game *game, float dt)
 {
+    /* 記錄更新前物理狀態（跳躍／落地偵測用，feat/audio） */
+    bool  wasGrounded = game->player.body.grounded;
+    float prevVy      = game->player.body.vel.y;
+
     /* 玩家：視角＋物理＋頭部搖晃（feat/player） */
     Player_Update(&game->player, game->world, dt);
+
+    /* 音效（feat/audio）：跳躍、落地、腳步 */
+    bool grounded = game->player.body.grounded;
+    if (wasGrounded && !grounded && game->player.body.vel.y > 1.0f) {
+        Audio_PlayJump();
+    } else if (!wasGrounded && grounded && prevVy < -2.0f) {
+        Audio_PlayLand(-prevVy);
+    }
+
+    float hspeed = sqrtf(game->player.body.vel.x * game->player.body.vel.x +
+                         game->player.body.vel.z * game->player.body.vel.z);
+    if (grounded && hspeed > 0.5f) {
+        game->stepTimer += dt;
+        /* 腳步間隔隨速度縮短（約 0.4~0.6 秒一步） */
+        if (game->stepTimer >= 2.2f / fmaxf(hspeed, 1.0f)) {
+            game->stepTimer = 0.0f;
+            Audio_PlayFootstep();
+        }
+    } else {
+        game->stepTimer = 0.0f;
+    }
 
     /* 攝影機跟隨玩家眼睛位置與視角 */
     Vector3 dir = Player_Dir(&game->player);
