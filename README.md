@@ -27,7 +27,15 @@ mingw32-make clean  # 清除編譯產物
 | 左鍵 | 破壞選取方塊 |
 | 右鍵 | 放置方塊 |
 | `1`–`9` / 滾輪 | 切換快捷列方塊 |
-| `ESC` | 離開 |
+| `ESC` / 關閉視窗 | 離開（自動存檔） |
+
+## 存檔
+
+- 存檔檔：`world.sav`（二進位，已加入 `.gitignore`）
+- 啟動時若存在存檔自動載入；不存在或損毀時以全新世界開始
+- `ESC` 或關閉視窗離開時自動存檔
+- 只儲存「與地形生成結果不同的方塊」（玩家破壞／放置的差異）、
+  玩家位置與視角、物品欄；地形本身由確定性世界生成重建
 
 ## 分支結構
 
@@ -58,6 +66,7 @@ worldgen.h / worldgen.c 世界生成：value noise 地形、水層、樹木
 rendering.h / rendering.c chunk mesh 渲染：面剔除、定向明暗、髒標記重建
 physics.h / physics.c 玩家物理：重力、跳躍、AABB 逐軸碰撞、行走
 player.h / player.c   玩家控制：視角、行走疾跑跳躍、頭部搖晃
+save.h / save.c     存檔／讀檔：方塊差異偵測、二進位存檔、自動存載
 main.c             進入點（只呼叫 Core_Run）
 Makefile           建置腳本（多檔編譯，自動檢測 Windows/Linux）
 external/raylib/   raylib 6.2

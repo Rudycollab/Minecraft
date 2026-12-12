@@ -13,6 +13,8 @@
  * HUD／快捷列／準星由 feat/gui 接手。
  * 地形生成已接入（worldgen.c，feat/world-gen）；
  * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
+ * 存檔／讀檔已接入（save.c，feat/save-load）：啟動時自動載入、
+ * 離開時自動儲存。
  */
 #include "core.h"
 #include "Minecraft.h"
@@ -20,9 +22,11 @@
 #include "worldgen.h"
 #include "rendering.h"
 #include "player.h"
+#include "save.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
+#include <stdio.h>
 
 /* ============================================================
  * 遊戲狀態（之後各子系統將嵌入此結構）
@@ -52,13 +56,21 @@ static void InitGame(Game *game)
     game->world = BlockWorld_Create();
     /* 地形生成（feat/world-gen）：初始載入 3x3 chunk */
     WorldGen_Generate(game->world, -1, 1, -1, 1);
-    /* chunk mesh 渲染（feat/rendering）：地形生成後重建全部 */
+
+    /* 存檔讀取（feat/save-load）：有存檔檔還原玩家／物品欄／方塊差異；
+     * 失敗（無檔案或損毀）時重生成地形還原全新世界，再走預設初始化 */
+    if (Load_Game(SAVE_FILE, game->world, &game->player, &game->inv)) {
+        TraceLog(LOG_INFO, "已載入存檔：%s", SAVE_FILE);
+    } else {
+        WorldGen_Generate(game->world, -1, 1, -1, 1); /* 清除可能的部分載入痕跡 */
+        Inv_Init(&game->inv);
+        /* 玩家（feat/player）：自高處生成，靠重力落地 */
+        Player_Init(&game->player, 8.0f, 24.0f, 8.0f, 0.0f, -25.0f);
+    }
+
+    /* chunk mesh 渲染（feat/rendering）：世界資料定案後重建全部 */
     game->renderer = Rendering_Create();
     Rendering_RebuildAll(game->renderer, game->world);
-    Inv_Init(&game->inv);
-
-    /* 玩家（feat/player）：自高處生成，靠重力落地 */
-    Player_Init(&game->player, 8.0f, 24.0f, 8.0f, 0.0f, -25.0f);
 
     game->camera = (Camera3D){
         .position = Player_CamPos(&game->player),
@@ -71,6 +83,12 @@ static void InitGame(Game *game)
 
 static void ShutdownGame(Game *game)
 {
+    /* 自動存檔（feat/save-load）：正常離開（ESC／關閉視窗）前儲存 */
+    if (Save_Game(SAVE_FILE, game->world, &game->player, &game->inv))
+        TraceLog(LOG_INFO, "已儲存：%s", SAVE_FILE);
+    else
+        TraceLog(LOG_WARNING, "存檔失敗：%s", SAVE_FILE);
+
     Rendering_Destroy(game->renderer);
     BlockWorld_Destroy(game->world);
     CloseWindow();

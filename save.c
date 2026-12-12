@@ -1,0 +1,205 @@
+/*
+ * save.c - 存檔／讀檔實作（feat/save-load）
+ *
+ * 實作要點：
+ *   - 存檔內容：玩家位置／視角、物品欄、方塊差異（delta）
+ *   - 方塊差異偵測：以 worldgen 重生成參考世界，逐格比對，
+ *     只記錄與生成結果不同的方塊（玩家破壞／放置）
+ *   - 載入：呼叫端先 WorldGen_Generate 重建地形，本函數再套(player)delta
+ *   - 二進位格式：magic + version + 玩家 + 物品欄 + delta 清單
+ *     （平台皆小端序，直接fwrite/fread基本型別）
+ */
+#include "save.h"
+#include "worldgen.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <limits.h>
+
+/* ============================================================
+ * 存檔
+ * ============================================================ */
+
+/* 寫入基本型別並檢查是否成功 */
+static bool WritePrimitive(const void *data, size_t sz, FILE *f)
+{
+    return fwrite(data, 1, sz, f) == sz;
+}
+
+bool Save_Game(const char *path,
+               const BlockWorld *world,
+               const Player *player,
+               const Inventory *inv)
+{
+    if (!path || !world || !player || !inv) return false;
+
+    int chunkCount = BlockWorld_ChunkCount(world);
+    if (chunkCount <= 0) return false;
+
+    /* 找出已載入 chunk 的邊界 */
+    int minCX = INT_MAX, maxCX = INT_MIN;
+    int minCZ = INT_MAX, maxCZ = INT_MIN;
+    for (int i = 0; i < chunkCount; i++) {
+        int cx, cz;
+        BlockWorld_ChunkCoord(world, i, &cx, &cz);
+        if (cx < minCX) minCX = cx;
+        if (cx > maxCX) maxCX = cx;
+        if (cz < minCZ) minCZ = cz;
+        if (cz > maxCZ) maxCZ = cz;
+    }
+
+    /* 重生成參考世界（地形與玩家無干預時完全一致） */
+    BlockWorld *ref = BlockWorld_Create();
+    if (!ref) return false;
+    WorldGen_Generate(ref, minCX, maxCX, minCZ, maxCZ);
+
+    /* 逐格比對，收集差異 */
+    /* 先計算差異數量（走訪一次），再寫入 */
+    int startX = minCX * MC_CHUNK_SIZE;
+    int endX   = (maxCX + 1) * MC_CHUNK_SIZE - 1;
+    int startZ = minCZ * MC_CHUNK_SIZE;
+    int endZ   = (maxCZ + 1) * MC_CHUNK_SIZE - 1;
+
+    /* 動態陣列收集 delta */
+    typedef struct { int x, y, z; u8 id; } Delta;
+    Delta *deltas = NULL;
+    int deltaCount = 0, deltaCap = 0;
+
+    for (int x = startX; x <= endX; x++) {
+        for (int z = startZ; z <= endZ; z++) {
+            for (int y = 0; y < MC_CHUNK_HEIGHT; y++) {
+                u8 live = BlockWorld_Get(world, x, y, z);
+                u8 base = BlockWorld_Get(ref, x, y, z);
+                if (live != base) {
+                    if (deltaCount == deltaCap) {
+                        int nc = deltaCap == 0 ? 256 : deltaCap * 2;
+                        Delta *nd = realloc(deltas, (size_t)nc * sizeof(Delta));
+                        if (!nd) { free(deltas); BlockWorld_Destroy(ref); return false; }
+                        deltas = nd;
+                        deltaCap = nc;
+                    }
+                    deltas[deltaCount++] = (Delta){ x, y, z, live };
+                }
+            }
+        }
+    }
+
+    BlockWorld_Destroy(ref);
+
+    /* 寫入檔案 */
+    FILE *f = fopen(path, "wb");
+    if (!f) { free(deltas); return false; }
+
+    bool ok = true;
+    u32 magic = SAVE_MAGIC;
+    u32 ver   = SAVE_VERSION;
+    ok = ok && WritePrimitive(&magic, sizeof(magic), f);
+    ok = ok && WritePrimitive(&ver, sizeof(ver), f);
+
+    /* 玩家：位置（腳底）＋視角 */
+    float px = player->body.pos.x;
+    float py = player->body.pos.y;
+    float pz = player->body.pos.z;
+    float yaw = player->yaw;
+    float pitch = player->pitch;
+    ok = ok && WritePrimitive(&px, sizeof(px), f);
+    ok = ok && WritePrimitive(&py, sizeof(py), f);
+    ok = ok && WritePrimitive(&pz, sizeof(pz), f);
+    ok = ok && WritePrimitive(&yaw, sizeof(yaw), f);
+    ok = ok && WritePrimitive(&pitch, sizeof(pitch), f);
+
+    /* 物品欄：9 格方塊 ID ＋ 選取格 */
+    u8 slots[INV_SLOT_COUNT];
+    for (int i = 0; i < INV_SLOT_COUNT; i++)
+        slots[i] = (u8)inv->slots[i];
+    ok = ok && WritePrimitive(slots, sizeof(slots), f);
+    i32 selected = inv->selected;
+    ok = ok && WritePrimitive(&selected, sizeof(selected), f);
+
+    /* 方塊差異 */
+    u32 dc = (u32)deltaCount;
+    ok = ok && WritePrimitive(&dc, sizeof(dc), f);
+    for (u32 i = 0; i < dc && ok; i++) {
+        ok = ok && WritePrimitive(&deltas[i].x, sizeof(deltas[i].x), f);
+        ok = ok && WritePrimitive(&deltas[i].y, sizeof(deltas[i].y), f);
+        ok = ok && WritePrimitive(&deltas[i].z, sizeof(deltas[i].z), f);
+        ok = ok && WritePrimitive(&deltas[i].id, sizeof(deltas[i].id), f);
+    }
+
+    free(deltas);
+    fclose(f);
+    return ok;
+}
+
+/* ============================================================
+ * 讀檔
+ * ============================================================ */
+
+/* 讀取基本型別並檢查是否成功 */
+static bool ReadPrimitive(void *data, size_t sz, FILE *f)
+{
+    return fread(data, 1, sz, f) == sz;
+}
+
+bool Load_Game(const char *path,
+               BlockWorld *world,
+               Player *player,
+               Inventory *inv)
+{
+    if (!path || !world || !player || !inv) return false;
+
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+
+    bool ok = true;
+    u32 magic = 0, ver = 0;
+    ok = ok && ReadPrimitive(&magic, sizeof(magic), f);
+    ok = ok && ReadPrimitive(&ver, sizeof(ver), f);
+    if (!ok || magic != SAVE_MAGIC || ver != SAVE_VERSION) {
+        fclose(f);
+        return false;
+    }
+
+    /* 玩家 */
+    float px, py, pz, yaw, pitch;
+    ok = ok && ReadPrimitive(&px, sizeof(px), f);
+    ok = ok && ReadPrimitive(&py, sizeof(py), f);
+    ok = ok && ReadPrimitive(&pz, sizeof(pz), f);
+    ok = ok && ReadPrimitive(&yaw, sizeof(yaw), f);
+    ok = ok && ReadPrimitive(&pitch, sizeof(pitch), f);
+    if (ok) {
+        Physics_Init(&player->body, px, py, pz);
+        player->yaw   = yaw;
+        player->pitch = pitch;
+        player->bobPhase = 0.0f;
+        player->bobAmp   = 0.0f;
+    }
+
+    /* 物品欄 */
+    u8 slots[INV_SLOT_COUNT];
+    i32 selected = 0;
+    ok = ok && ReadPrimitive(slots, sizeof(slots), f);
+    ok = ok && ReadPrimitive(&selected, sizeof(selected), f);
+    if (ok) {
+        for (int i = 0; i < INV_SLOT_COUNT; i++)
+            inv->slots[i] = (BlockID)slots[i];
+        inv->selected = (selected >= 0 && selected < INV_SLOT_COUNT)
+                      ? selected : 0;
+    }
+
+    /* 方塊差異 */
+    u32 dc = 0;
+    ok = ok && ReadPrimitive(&dc, sizeof(dc), f);
+    for (u32 i = 0; i < dc && ok; i++) {
+        i32 x, y, z;
+        u8 id;
+        ok = ok && ReadPrimitive(&x, sizeof(x), f);
+        ok = ok && ReadPrimitive(&y, sizeof(y), f);
+        ok = ok && ReadPrimitive(&z, sizeof(z), f);
+        ok = ok && ReadPrimitive(&id, sizeof(id), f);
+        if (ok && id < BLOCK_ID_COUNT)
+            BlockWorld_Set(world, x, y, z, (BlockID)id);
+    }
+
+    fclose(f);
+    return ok;
+}

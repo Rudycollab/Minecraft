@@ -6,6 +6,9 @@ minecraft.exe
 /raylib.dll
 /libraylib.so*
 
+# 遊戲存檔（本機產物，不入庫）
+world.sav
+
 # 編輯器/系統暫存
 .vscode/
 .idea/
