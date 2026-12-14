@@ -252,7 +252,7 @@ void Inv_Init(Inventory *inv)
 {
     static const BlockID defaults[INV_SLOT_COUNT] = {
         BLOCK_GRASS, BLOCK_DIRT, BLOCK_STONE, BLOCK_SAND, BLOCK_WOOD,
-        BLOCK_LEAVES, BLOCK_WATER, BLOCK_LAVA, BLOCK_BEDROCK,
+        BLOCK_LEAVES, BLOCK_WATER, BLOCK_LAVA, BLOCK_AIR,
     };
     memcpy(inv->slots, defaults, sizeof(defaults));
     inv->selected = 0;

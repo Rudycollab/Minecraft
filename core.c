@@ -173,6 +173,7 @@ static void UpdateBlockInteraction(Game *game)
             !(target.x == camCell.x && target.y == camCell.y &&
               target.z == camCell.z)) {
             BlockID placeId = Inv_SelectedBlock(&game->inv);
+            if (placeId == BLOCK_AIR) return;   /* 空槽不放置任何方塊 */
             BlockWorld_Set(game->world,
                            target.x, target.y, target.z,
                            placeId);

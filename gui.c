@@ -163,8 +163,9 @@ void Gui_DrawHud(const GuiHudData *data)
     for (int i = 0; i < INV_SLOT_COUNT; i++) {
         int x = startX + i * (slotSize + gap);
         DrawRectangle(x, barY, slotSize, slotSize, (Color){ 0, 0, 0, 150 });
-        DrawRectangle(x + 6, barY + 6, slotSize - 12, slotSize - 12,
-                      Blocks_Color(data->inv->slots[i]));
+        if (data->inv->slots[i] != BLOCK_AIR)
+            DrawRectangle(x + 6, barY + 6, slotSize - 12, slotSize - 12,
+                          Blocks_Color(data->inv->slots[i]));
         Gui_Text(TextFormat("%d", i + 1), x + 3, barY + 2, 12,
                  (Color){ 220, 220, 220, 255 });
         if (i == data->inv->selected)
