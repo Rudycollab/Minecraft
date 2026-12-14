@@ -34,6 +34,7 @@ typedef struct GuiHudData {
     const Player    *player; /* 玩家（狀態列顯示座標） */
     int fps;
     float mineProgress;     /* 破壞進度 0..1；<0 表示未在破壞 */
+    OffHandTool tool;       /* 副手拿道具（HUD 圖示顯示） */
 } GuiHudData;
 
 void Gui_DrawHud(const GuiHudData *data);

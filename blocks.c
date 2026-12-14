@@ -14,16 +14,21 @@
  * ============================================================ */
 /* 屬性表：hardness 為破壞所需秒數（0 表示不可破壞／流體） */
 static const BlockDef blockDefs[BLOCK_ID_COUNT] = {
-    [BLOCK_AIR]     = { "air",     {   0,   0,   0, 255 }, false, true,  false, 0.0f },
-    [BLOCK_STONE]   = { "stone",   { 125, 125, 125, 255 }, true,  false, false, 1.5f },
-    [BLOCK_GRASS]   = { "grass",   {  96, 170,  96, 255 }, true,  false, false, 0.6f },
-    [BLOCK_DIRT]    = { "dirt",    { 134,  96,  67, 255 }, true,  false, false, 0.5f },
-    [BLOCK_SAND]    = { "sand",    { 210, 190, 130, 255 }, true,  false, false, 0.5f },
-    [BLOCK_WOOD]    = { "wood",    { 120,  80,  40, 255 }, true,  false, false, 1.2f },
-    [BLOCK_LEAVES]  = { "leaves",  {  55, 130,  55, 255 }, true,  true,  false, 0.2f },
-    [BLOCK_WATER]   = { "water",   {  50, 100, 200, 160 }, false, true,  false, 0.0f },
-    [BLOCK_LAVA]    = { "lava",    { 255, 120,  20, 255 }, false, true,  false, 0.0f },
-    [BLOCK_BEDROCK] = { "bedrock", {  60,  60,  60, 255 }, true,  false, true,  0.0f },
+    [BLOCK_AIR]     = { "air",     {   0,   0,   0, 255 }, false, true,  false, false, 0.0f },
+    [BLOCK_STONE]   = { "stone",   { 125, 125, 125, 255 }, true,  false, false, true,  1.5f },
+    [BLOCK_GRASS]   = { "grass",   {  96, 170,  96, 255 }, true,  false, false, true,  0.6f },
+    [BLOCK_DIRT]    = { "dirt",    { 134,  96,  67, 255 }, true,  false, false, true,  0.5f },
+    [BLOCK_SAND]    = { "sand",    { 210, 190, 130, 255 }, true,  false, false, true,  0.5f },
+    [BLOCK_WOOD]    = { "wood",    { 120,  80,  40, 255 }, true,  false, false, true,  1.2f },
+    [BLOCK_LEAVES]  = { "leaves",  {  55, 130,  55, 255 }, true,  true,  false, true,  0.2f },
+    [BLOCK_WATER]   = { "water",   {  50, 100, 200, 160 }, false, true,  false, false, 0.0f },
+    [BLOCK_LAVA]    = { "lava",    { 255, 120,  20, 255 }, false, true,  false, false, 0.0f },
+    [BLOCK_BEDROCK] = { "bedrock", {  60,  60,  60, 255 }, true,  false, true,  false, 0.0f },
+    /* 動物掉落物：worldgen 不生成；羊毛可放置，肉／羽毛僅為物品 */
+    [BLOCK_WOOL]    = { "wool",    { 240, 240, 240, 255 }, true,  false, false, true,  0.3f },
+    [BLOCK_BEEF]    = { "beef",    { 200,  80,  80, 255 }, true,  false, false, false, 0.5f },
+    [BLOCK_PORK]    = { "pork",    { 235, 150, 150, 255 }, true,  false, false, false, 0.5f },
+    [BLOCK_FEATHER] = { "feather", { 250, 250, 250, 255 }, true,  false, false, false, 0.5f },
 };
 
 const BlockDef *Blocks_GetDef(BlockID id)

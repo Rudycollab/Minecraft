@@ -90,4 +90,15 @@ typedef enum GameState {
     STATE_QUIT,
 } GameState;
 
+/* ============================================================
+ * 副手拿道具列舉（feat/tools）：依面對目標自動切換
+ * ============================================================ */
+typedef enum OffHandTool {
+    TOOL_NONE,     /* 空手（無目標） */
+    TOOL_PICKAXE,  /* 鎬： solid 方塊目標（左鍵按住挖掘） */
+    TOOL_BUCKET,   /* 水桶：水目標（右鍵取水入物品欄） */
+    TOOL_BOW,      /* 弓箭：遠處動物目標（左鍵發射箭） */
+    TOOL_KNIFE,    /* 刀：近處動物目標（左鍵近戰） */
+} OffHandTool;
+
 #endif /* MINECRAFT_H */

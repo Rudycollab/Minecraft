@@ -1,18 +1,19 @@
 /*
- * test_inv.c - 物品欄（收集制）單元測試
+ * test_inv.c - 物品欄（收集制）＋存檔回合單元測試
  *
  * 驗證：
  *   1. 初始狀態為空（不再預填全部方塊）
  *   2. 收集：同類堆疊、異類放下一格、無效 ID 忽略
  *   3. 堆疊上限 INV_STACK_MAX
  *   4. 放置消耗：數量遞減、歸零時格子清空
- *   5. 存檔回合（v2）：數量與選取格完整還原
- *   6. v1 舊存檔移轉：非空格數量視為 1
+ *   5. 存檔回合（v3）：數量、選取格與動物資料完整還原
+ *   6. v1 舊存檔移轉：非空格數量視為 1、無動物資料
  */
 #include "blocks.h"
 #include "save.h"
 #include "worldgen.h"
 #include "player.h"
+#include "mobs.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -104,7 +105,7 @@ static void TestConsume(void)
           "consume on empty slot is no-op");
 }
 
-/* 測試 5：存檔回合（v2） */
+/* 測試 5：存檔回合（v3：物品欄＋動物） */
 static void TestSaveLoad(void)
 {
     printf("TestSaveLoad...\n");
@@ -121,6 +122,28 @@ static void TestSaveLoad(void)
     Inv_AddBlock(&inv, BLOCK_SAND);
     inv.selected = 1;
 
+    /* 動物系統：兩隻（牛帶傷、雞滿血行走中） */
+    MobSystem mobs;
+    mobs.count = 2;
+    mobs.mobs[0].type = MOB_COW;
+    Physics_Init(&mobs.mobs[0].body, 5.5f, 20.0f, 6.5f);
+    Mobs_ApplyTraits(&mobs.mobs[0]);
+    mobs.mobs[0].yaw = 123.0f;
+    mobs.mobs[0].health = 7.5f;
+    mobs.mobs[0].walking = false;
+    mobs.mobs[0].walkPhase = 0.0f;
+    mobs.mobs[0].wanderTimer = 2.5f;
+    mobs.mobs[0].soundTimer = 6.0f;
+    mobs.mobs[1].type = MOB_CHICKEN;
+    Physics_Init(&mobs.mobs[1].body, 9.25f, 21.0f, 7.75f);
+    Mobs_ApplyTraits(&mobs.mobs[1]);
+    mobs.mobs[1].yaw = 300.0f;
+    mobs.mobs[1].health = 4.0f;
+    mobs.mobs[1].walking = true;
+    mobs.mobs[1].walkPhase = 1.25f;
+    mobs.mobs[1].wanderTimer = 0.5f;
+    mobs.mobs[1].soundTimer = 3.0f;
+
     /* 高空中放石頭（必為差異）＋找一個實心方塊破壞成空氣（必為差異） */
     BlockWorld_Set(w, 2, 200, 2, BLOCK_STONE);
     int bx = -1, by = -1, bz = -1;
@@ -133,17 +156,21 @@ static void TestSaveLoad(void)
     CHECK(bx >= 0, "terrain has at least one solid block");
     if (bx >= 0) BlockWorld_Set(w, bx, by, bz, BLOCK_AIR);
 
-    bool ok = Save_Game("test_inv.sav", w, &p, &inv);
+    bool ok = Save_Game("test_inv.sav", w, &p, &inv, &mobs);
     CHECK(ok, "save succeeds");
 
-    /* 載入至新世界＋新物品欄 */
+    /* 載入至新世界＋新物品欄＋新動物系統 */
     BlockWorld *w2 = BlockWorld_Create();
     WorldGen_Generate(w2, 0, 0, 0, 0);
     Player p2;
     Inventory inv2;
     Inv_Init(&inv2);
-    ok = Load_Game("test_inv.sav", w2, &p2, &inv2);
+    MobSystem mobs2;
+    mobs2.count = 0;
+    bool mobsLoaded = false;
+    ok = Load_Game("test_inv.sav", w2, &p2, &inv2, &mobs2, &mobsLoaded);
     CHECK(ok, "load succeeds");
+    CHECK(mobsLoaded, "v3 save reports mobs loaded");
 
     CHECK(inv2.slots[0] == BLOCK_STONE && inv2.counts[0] == 2,
           "v2 slot 0 (stone x2) round-trips");
@@ -155,6 +182,28 @@ static void TestSaveLoad(void)
     if (bx >= 0)
         CHECK(BlockWorld_Get(w2, bx, by, bz) == BLOCK_AIR,
               "broken-block delta applied");
+
+    /* 動物回合：數量、型別、位置、面朝、生命、行走狀態 */
+    CHECK(mobs2.count == 2, "mob count round-trips");
+    if (mobs2.count == 2) {
+        CHECK(mobs2.mobs[0].type == MOB_COW, "mob 0 type round-trips");
+        CHECK(mobs2.mobs[0].body.pos.x == 5.5f &&
+              mobs2.mobs[0].body.pos.y == 20.0f &&
+              mobs2.mobs[0].body.pos.z == 6.5f,
+              "mob 0 position round-trips");
+        CHECK(mobs2.mobs[0].yaw == 123.0f, "mob 0 yaw round-trips");
+        CHECK(mobs2.mobs[0].health == 7.5f, "mob 0 health round-trips");
+        CHECK(!mobs2.mobs[0].walking, "mob 0 walking flag round-trips");
+        CHECK(mobs2.mobs[0].wanderTimer == 2.5f &&
+              mobs2.mobs[0].soundTimer == 6.0f,
+              "mob 0 timers round-trip");
+        CHECK(mobs2.mobs[1].type == MOB_CHICKEN, "mob 1 type round-trips");
+        CHECK(mobs2.mobs[1].walking && mobs2.mobs[1].walkPhase == 1.25f,
+              "mob 1 walking state round-trips");
+        CHECK(mobs2.mobs[0].body.halfWidth > 0.0f &&
+              mobs2.mobs[0].body.height > 0.0f,
+              "mob traits (halfWidth/height) restored");
+    }
 
     BlockWorld_Destroy(w);
     BlockWorld_Destroy(w2);
@@ -197,8 +246,13 @@ static void TestV1Migration(void)
     Player p;
     Inventory inv;
     Inv_Init(&inv);
-    bool ok = Load_Game("test_inv_v1.sav", w, &p, &inv);
+    MobSystem mobs;
+    mobs.count = 0;
+    bool mobsLoaded = true;
+    bool ok = Load_Game("test_inv_v1.sav", w, &p, &inv, &mobs, &mobsLoaded);
     CHECK(ok, "v1 save loads");
+    CHECK(!mobsLoaded, "v1 save has no mob data");
+    CHECK(mobs.count == 0, "v1 load leaves mob system untouched");
     CHECK(inv.slots[0] == BLOCK_STONE && inv.counts[0] == 1,
           "v1 stone migrated with count 1");
     CHECK(inv.slots[1] == BLOCK_DIRT && inv.counts[1] == 1,
@@ -210,6 +264,78 @@ static void TestV1Migration(void)
     remove("test_inv_v1.sav");
 }
 
+/* 測試 7：placeable 屬性（羊毛可放置；肉／羽毛／水僅為物品） */
+static void TestPlaceableFlags(void)
+{
+    printf("TestPlaceableFlags...\n");
+    CHECK(Blocks_GetDef(BLOCK_WOOL)->placeable, "wool is placeable");
+    CHECK(!Blocks_GetDef(BLOCK_BEEF)->placeable, "beef is not placeable");
+    CHECK(!Blocks_GetDef(BLOCK_PORK)->placeable, "pork is not placeable");
+    CHECK(!Blocks_GetDef(BLOCK_FEATHER)->placeable, "feather is not placeable");
+    CHECK(!Blocks_GetDef(BLOCK_WATER)->placeable, "water is not placeable");
+    CHECK(Blocks_GetDef(BLOCK_STONE)->placeable, "stone is placeable");
+    CHECK(Blocks_GetDef(BLOCK_DIRT)->placeable, "dirt is placeable");
+    CHECK(Blocks_GetDef(BLOCK_WOOD)->placeable, "wood is placeable");
+    CHECK(Blocks_GetDef(BLOCK_LEAVES)->placeable, "leaves is placeable");
+}
+
+/* 測試 8：動物戰鬥（扣血、致死移除、掉落物入物品欄） */
+static void TestMobCombat(void)
+{
+    printf("TestMobCombat...\n");
+    Inventory inv;
+    Inv_Init(&inv);
+
+    MobSystem mobs;
+    mobs.count = 2;
+    /* 牛：10 HP、掉落 BEEF x2 */
+    mobs.mobs[0].type = MOB_COW;
+    Physics_Init(&mobs.mobs[0].body, 1.0f, 20.0f, 1.0f);
+    Mobs_ApplyTraits(&mobs.mobs[0]);
+    mobs.mobs[0].health = 10.0f;
+    /* 雞：4 HP、掉落 FEATHER x1 */
+    mobs.mobs[1].type = MOB_CHICKEN;
+    Physics_Init(&mobs.mobs[1].body, 3.0f, 20.0f, 3.0f);
+    Mobs_ApplyTraits(&mobs.mobs[1]);
+    mobs.mobs[1].health = 4.0f;
+
+    /* 生命比例：初始滿血 */
+    CHECK(Mobs_HealthFrac(&mobs, 0) == 1.0f, "cow starts full health");
+    CHECK(Mobs_HealthFrac(&mobs, 1) == 1.0f, "chicken starts full health");
+
+    /* 非致死傷害：牛扣 4 → 6/10，仍存活 */
+    Mobs_Damage(&mobs, 0, 4.0f, &inv);
+    CHECK(mobs.count == 2, "mob survives non-lethal damage");
+    CHECK(mobs.mobs[0].health == 6.0f, "damage reduces health");
+    CHECK(Mobs_HealthFrac(&mobs, 0) == 0.6f, "health fraction reflects damage");
+
+    /* 箭矢致死：雞 4 HP 受 4 傷 → 死亡移除、掉落羽毛 */
+    Mobs_HitByArrow(&mobs, 1, 4.0f, &inv);
+    CHECK(mobs.count == 1, "lethal arrow removes mob");
+    CHECK(mobs.mobs[0].type == MOB_COW, "survivor is the cow (swap with last)");
+    bool gotFeather = false;
+    for (int i = 0; i < INV_SLOT_COUNT; i++)
+        if (inv.slots[i] == BLOCK_FEATHER && inv.counts[i] == 1)
+            gotFeather = true;
+    CHECK(gotFeather, "chicken drops 1 feather");
+
+    /* 直接終結：牛死亡、掉落 BEEF x2 */
+    Mobs_Kill(&mobs, 0, &inv);
+    CHECK(mobs.count == 0, "kill removes last mob");
+    bool gotBeef = false;
+    for (int i = 0; i < INV_SLOT_COUNT; i++)
+        if (inv.slots[i] == BLOCK_BEEF && inv.counts[i] == 2)
+            gotBeef = true;
+    CHECK(gotBeef, "cow drops 2 beef");
+
+    /* 無效索引：no-op、不越界 */
+    Mobs_Damage(&mobs, 0, 5.0f, &inv);
+    Mobs_Kill(&mobs, -1, &inv);
+    Mobs_HitByArrow(&mobs, 99, 5.0f, &inv);
+    CHECK(mobs.count == 0, "invalid index is no-op");
+    CHECK(Mobs_HealthFrac(&mobs, 0) == 0.0f, "health frac of missing mob is 0");
+}
+
 int main(void)
 {
     TestInitEmpty();
@@ -218,6 +344,8 @@ int main(void)
     TestConsume();
     TestSaveLoad();
     TestV1Migration();
+    TestPlaceableFlags();
+    TestMobCombat();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

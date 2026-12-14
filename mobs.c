@@ -15,6 +15,8 @@
  *     動物面朝移動方向；腿部繞髖部對角擺動（walkPhase 動畫）、
  *     行走時身體微微起伏；愛心粒子為頭頂上方上浮的小立方體，
  *     隨剩餘時間淡出。
+ *   - 戰鬥：Mobs_Damage 扣血＋紅閃＋痛叫；生命歸零時移除該隻
+ *     （與最後一隻交換）並把掉落物收入物品欄。
  */
 #include "mobs.h"
 #include "raymath.h"
@@ -32,8 +34,9 @@
 #define MOBS_SOUND_MIN      4.0f   /* 叫聲間隔下限（秒） */
 #define MOBS_SOUND_MAX      12.0f  /* 叫聲間隔上限（秒） */
 #define MOBS_HEART_TIME     2.0f   /* 愛心粒子持續秒數 */
+#define MOBS_HURT_TIME      0.35f  /* 受擊紅閃持續秒數 */
 
-/* 各動物外觀／體型／速度／叫聲對照表 */
+/* 各動物外觀／體型／速度／叫聲／生命／掉落對照表 */
 typedef struct MobTraits {
     Color bodyColor;
     Color headColor;
@@ -41,17 +44,24 @@ typedef struct MobTraits {
     float height;      /* AABB 高度 */
     float speed;       /* 行走速度（格／秒） */
     AnimalSound sound;
+    float maxHealth;   /* 生命上限（生成時即滿血） */
+    BlockID drop;      /* 死亡掉落物（BLOCK_AIR＝不掉落） */
+    int   dropCount;   /* 掉落數量 */
 } MobTraits;
 
 static const MobTraits mobTraits[MOB_TYPE_COUNT] = {
     [MOB_COW]     = { { 110,  80,  55, 255 }, { 140, 105,  75, 255 },
-                      0.45f, 1.4f, 1.2f, ANIMAL_COW },
+                      0.45f, 1.4f, 1.2f, ANIMAL_COW,
+                      10.0f, BLOCK_BEEF, 2 },
     [MOB_SHEEP]   = { { 235, 235, 225, 255 }, { 210, 210, 200, 255 },
-                      0.40f, 1.2f, 1.3f, ANIMAL_SHEEP },
+                      0.40f, 1.2f, 1.3f, ANIMAL_SHEEP,
+                      8.0f, BLOCK_WOOL, 1 },
     [MOB_PIG]     = { { 235, 150, 150, 255 }, { 245, 170, 170, 255 },
-                      0.35f, 1.0f, 1.5f, ANIMAL_PIG },
+                      0.35f, 1.0f, 1.5f, ANIMAL_PIG,
+                      8.0f, BLOCK_PORK, 2 },
     [MOB_CHICKEN] = { { 245, 245, 240, 255 }, { 250, 250, 245, 255 },
-                      0.20f, 0.7f, 1.8f, ANIMAL_CHICKEN },
+                      0.20f, 0.7f, 1.8f, ANIMAL_CHICKEN,
+                      4.0f, BLOCK_FEATHER, 1 },
 };
 
 /* ============================================================
@@ -145,13 +155,21 @@ void Mobs_Init(MobSystem *sys, const BlockWorld *world)
 
         Physics_Init(&m->body, (float)x + 0.5f, (float)sy + 1.0f,
                      (float)z + 0.5f);
-        const MobTraits *tr = &mobTraits[m->type];
-        m->body.halfWidth = tr->halfWidth;
-        m->body.height    = tr->height;
+        Mobs_ApplyTraits(m);
+        m->health = mobTraits[m->type].maxHealth;   /* 生成即滿血 */
+        m->hurtTimer = 0.0f;
     }
 
     TraceLog(LOG_INFO, "動物生成：%d 隻（半徑 %.0f 內）",
              sys->count, MOBS_SPAWN_RADIUS);
+}
+
+void Mobs_ApplyTraits(Mob *m)
+{
+    if (!m) return;
+    const MobTraits *tr = &mobTraits[m->type];
+    m->body.halfWidth = tr->halfWidth;
+    m->body.height    = tr->height;
 }
 
 void Mobs_Update(MobSystem *sys, const BlockWorld *world,
@@ -209,9 +227,11 @@ void Mobs_Update(MobSystem *sys, const BlockWorld *world,
                 Audio_PlayAnimal(tr->sound);
         }
 
-        /* ---- 愛心粒子計時 ---- */
+        /* ---- 愛心粒子／受擊紅閃計時 ---- */
         if (m->heartTimer > 0.0f)
             m->heartTimer -= dt;
+        if (m->hurtTimer > 0.0f)
+            m->hurtTimer -= dt;
     }
 }
 
@@ -441,6 +461,15 @@ void Mobs_Draw(const MobSystem *sys)
         const Mob *m = &sys->mobs[i];
         const MobTraits *tr = &mobTraits[m->type];
 
+        /* 受擊紅閃：體色朝紅色偏移（隨剩餘時間淡出） */
+        MobTraits drawTraits = *tr;
+        if (m->hurtTimer > 0.0f) {
+            float k = fminf(1.0f, m->hurtTimer / MOBS_HURT_TIME) * 0.75f;
+            Color hurt = { 230, 50, 40, 255 };
+            drawTraits.bodyColor = ColorLerp(tr->bodyColor, hurt, k);
+            drawTraits.headColor = ColorLerp(tr->headColor, hurt, k);
+        }
+
         Vector3 pos = m->body.pos;
         float rad = m->yaw * 0.01745329f;
         /* 行走時身體微微起伏 */
@@ -448,10 +477,10 @@ void Mobs_Draw(const MobSystem *sys)
             pos.y += fabsf(sinf(m->walkPhase)) * 0.025f;
 
         switch (m->type) {
-            case MOB_COW:     DrawCowModel(pos, rad, m->walkPhase, tr); break;
-            case MOB_SHEEP:   DrawSheepModel(pos, rad, m->walkPhase, tr); break;
-            case MOB_PIG:     DrawPigModel(pos, rad, m->walkPhase, tr); break;
-            case MOB_CHICKEN: DrawChickenModel(pos, rad, m->walkPhase, tr); break;
+            case MOB_COW:     DrawCowModel(pos, rad, m->walkPhase, &drawTraits); break;
+            case MOB_SHEEP:   DrawSheepModel(pos, rad, m->walkPhase, &drawTraits); break;
+            case MOB_PIG:     DrawPigModel(pos, rad, m->walkPhase, &drawTraits); break;
+            case MOB_CHICKEN: DrawChickenModel(pos, rad, m->walkPhase, &drawTraits); break;
             default: break;
         }
 
@@ -496,4 +525,49 @@ void Mobs_Feed(MobSystem *sys, int index)
     Mob *m = &sys->mobs[index];
     m->heartTimer = MOBS_HEART_TIME;
     Audio_PlayAnimal(mobTraits[m->type].sound);
+}
+
+void Mobs_Damage(MobSystem *sys, int index, float dmg, Inventory *inv)
+{
+    if (index < 0 || index >= sys->count) return;
+    Mob *m = &sys->mobs[index];
+    const MobTraits *tr = &mobTraits[m->type];
+
+    m->health -= dmg;
+    m->hurtTimer = MOBS_HURT_TIME;
+    Audio_PlayAnimal(tr->sound);   /* 痛叫（與餵食同叫聲） */
+
+    if (m->health <= 0.0f)
+        Mobs_Kill(sys, index, inv);
+}
+
+void Mobs_Kill(MobSystem *sys, int index, Inventory *inv)
+{
+    if (index < 0 || index >= sys->count) return;
+    Mob *m = &sys->mobs[index];
+    const MobTraits *tr = &mobTraits[m->type];
+
+    /* 掉落物收入物品欄（inv 為 NULL 時丟棄） */
+    if (inv && tr->drop != BLOCK_AIR) {
+        for (int k = 0; k < tr->dropCount; k++)
+            Inv_AddBlock(inv, tr->drop);
+    }
+
+    /* 移除：與最後一隻交換再縮減計數（呼叫端索引因此失效） */
+    sys->mobs[index] = sys->mobs[sys->count - 1];
+    sys->count--;
+}
+
+float Mobs_HealthFrac(const MobSystem *sys, int index)
+{
+    if (index < 0 || index >= sys->count) return 0.0f;
+    const Mob *m = &sys->mobs[index];
+    float max = mobTraits[m->type].maxHealth;
+    if (max <= 0.0f) return 0.0f;
+    return fminf(1.0f, m->health / max);
+}
+
+void Mobs_HitByArrow(MobSystem *sys, int index, float dmg, Inventory *inv)
+{
+    Mobs_Damage(sys, index, dmg, inv);
 }

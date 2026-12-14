@@ -147,6 +147,57 @@ static bool Gui_Button(GuiButton b)
  * HUD
  * ============================================================ */
 
+/* 副手道具圖示（feat/tools）：字型子集無對應字，以 raylib 圖形繪製 */
+static void DrawToolIcon(OffHandTool tool, int x, int y, int size)
+{
+    /* 底框 */
+    DrawRectangle(x, y, size, size, (Color){ 0, 0, 0, 150 });
+    DrawRectangleLines(x, y, size, size, (Color){ 120, 120, 120, 255 });
+
+    const int cx = x + size / 2;
+    const int cy = y + size / 2;
+    const Color wood  = (Color){ 139,  90,  43, 255 }; /* 木柄 */
+    const Color metal = (Color){ 200, 200, 210, 255 }; /* 金屬 */
+    const Color stringC = (Color){ 235, 235, 235, 255 }; /* 弓弦 */
+
+    switch (tool) {
+        case TOOL_PICKAXE:
+            /* 木柄：左下→右上斜線 */
+            DrawLine(x + 8, y + size - 8, cx + 4, cy - 4, wood);
+            /* 鎬頭：頂部兩段折弧 */
+            DrawLine(cx - 8, cy - 8, cx + 10, cy - 2, metal);
+            DrawLine(cx + 10, cy - 2, cx + 6, cy + 6, metal);
+            break;
+        case TOOL_BUCKET:
+            /* 桶身：上寬下窄（兩斜邊＋底＋桶緣） */
+            DrawLine(cx - 9, cy - 8, cx - 6, cy + 9, metal);
+            DrawLine(cx + 9, cy - 8, cx + 6, cy + 9, metal);
+            DrawLine(cx - 6, cy + 9, cx + 6, cy + 9, metal);
+            DrawLine(cx - 9, cy - 8, cx + 9, cy - 8, metal);
+            /* 提手：頂部兩段弧 */
+            DrawLine(cx - 9, cy - 8, cx, cy - 13, metal);
+            DrawLine(cx, cy - 13, cx + 9, cy - 8, metal);
+            break;
+        case TOOL_BOW:
+            /* 弓身：左側兩段弧 */
+            DrawLine(cx - 2, cy - 12, cx - 10, cy, wood);
+            DrawLine(cx - 10, cy, cx - 2, cy + 12, wood);
+            /* 弓弦：直線 */
+            DrawLine(cx - 2, cy - 12, cx - 2, cy + 12, stringC);
+            break;
+        case TOOL_KNIFE:
+            /* 刀刃：三角形 */
+            DrawTriangle((Vector2){ cx - 2, cy - 12 },
+                         (Vector2){ cx + 8, cy + 2 },
+                         (Vector2){ cx - 2, cy + 2 }, metal);
+            /* 刀柄：矩形 */
+            DrawRectangle(cx - 10, cy + 2, 8, 10, wood);
+            break;
+        default:
+            break;
+    }
+}
+
 void Gui_DrawHud(const GuiHudData *data)
 {
     /* 以實際螢幕尺寸繪製，修正全螢幕／最大化時 HUD 偏移 */
@@ -212,6 +263,12 @@ void Gui_DrawHud(const GuiHudData *data)
                       (Color){ 0, 0, 0, 170 });
         DrawRectangle(bx, by, (int)(bw * p), bh,
                       (Color){ 240, 240, 240, 230 });
+    }
+
+    /* ---- 副手道具圖示（右下角；空手不顯示） ---- */
+    if (data->tool != TOOL_NONE) {
+        const int tSize = 40;
+        DrawToolIcon(data->tool, sw - tSize - 16, sh - tSize - 14, tSize);
     }
 }
 

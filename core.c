@@ -38,6 +38,23 @@
 #include <stdio.h>
 
 /* ============================================================
+ * 箭矢（feat/tools）：直線飛行、無重力、命中動物或方塊消滅
+ * ============================================================ */
+#define ARROW_MAX   8        /* 同時存在的箭矢上限 */
+#define ARROW_SPEED 20.0f    /* 飛行速度（格/秒） */
+#define ARROW_RANGE 30.0f    /* 最大飛行距離（格） */
+#define ARROW_DMG   4.0f     /* 命中動物傷害 */
+#define KNIFE_DMG   3.0f     /* 近戰傷害 */
+#define KNIFE_CD    0.5f     /* 近戰冷卻（秒） */
+#define KNIFE_RANGE 3.0f     /* 近戰距離（格） */
+
+typedef struct Arrow {
+    Vector3 pos;
+    Vector3 vel;
+    float   life;   /* 剩餘生命（秒）；<=0 消滅 */
+} Arrow;
+
+/* ============================================================
  * 遊戲狀態（之後各子系統將嵌入此結構）
  * ============================================================ */
 typedef struct Game {
@@ -61,6 +78,16 @@ typedef struct Game {
     bool        noSave;        /* 不存檔離開（暫停選單選擇） */
     bool        cursorCaptured; /* 游標目前是否已鎖定（PLAYING 時） */
     float       stepTimer;      /* 腳步節奏計時器（feat/audio） */
+    /* ---- 副手拿道具（feat/tools） ---- */
+    OffHandTool tool;          /* 目前副手道具（依目標自動切換） */
+    int         mobTarget;     /* 動物目標索引（-1 無） */
+    float       mobDist;       /* 動物目標距離 */
+    bool        waterHit;      /* 射線是否命中水（水桶目標） */
+    BlockPos    waterTarget;   /* 水目標座標 */
+    float       waterDist;     /* 水目標距離 */
+    float       knifeCd;       /* 近戰冷卻剩餘秒數 */
+    Arrow       arrows[ARROW_MAX]; /* 飛行中箭矢 */
+    int         arrowCount;    /* 目前箭矢數量 */
 } Game;
 
 /* ============================================================
@@ -92,6 +119,14 @@ static void InitGame(Game *game)
     game->mineProgress = 0.0f;
     game->mineFrac = 0.0f;
     game->mineBlock = (BlockPos){ 0, 0, 0 };
+    game->tool = TOOL_NONE;
+    game->mobTarget = -1;
+    game->mobDist = 0.0f;
+    game->waterHit = false;
+    game->waterTarget = (BlockPos){ 0, 0, 0 };
+    game->waterDist = 0.0f;
+    game->knifeCd = 0.0f;
+    game->arrowCount = 0;
 
     game->world = BlockWorld_Create();
     game->fluid = Fluid_Create();
@@ -99,9 +134,11 @@ static void InitGame(Game *game)
     WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
                       -MC_WORLD_RADIUS, MC_WORLD_RADIUS);
 
-    /* 存檔讀取（feat/save-load）：有存檔檔還原玩家／物品欄／方塊差異；
-     * 失敗（無檔案或損毀）時重生成地形還原全新世界，再走預設初始化 */
-    if (Load_Game(SAVE_FILE, game->world, &game->player, &game->inv)) {
+    /* 存檔讀取（feat/save-load）：有存檔檔還原玩家／物品欄／方塊差異／
+     * 動物；失敗（無檔案或損毀）時重生成地形還原全新世界，再走預設初始化 */
+    bool mobsLoaded = false;
+    if (Load_Game(SAVE_FILE, game->world, &game->player, &game->inv,
+                  &game->mobs, &mobsLoaded)) {
         TraceLog(LOG_INFO, "已載入存檔：%s", SAVE_FILE);
     } else {
         WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
@@ -111,9 +148,10 @@ static void InitGame(Game *game)
         Player_Init(&game->player, 8.0f, 24.0f, 8.0f, 0.0f, -25.0f);
     }
 
-    /* 動物生成（feat/mobs）：世界定案後於地表隨機生成；不存檔，
-     * 每次啟動重新生成 */
-    Mobs_Init(&game->mobs, game->world);
+    /* 動物（feat/mobs）：v3 存檔含動物資料時直接使用；
+     * 無存檔或舊版存檔（v1/v2）時於地表隨機生成 */
+    if (!mobsLoaded)
+        Mobs_Init(&game->mobs, game->world);
 
     /* 固體方塊墜落（fix/falling-physics）：事件觸發，世界生成後
      * 不掃描（天然地形不會自體崩塌） */
@@ -137,7 +175,8 @@ static void ShutdownGame(Game *game, bool doSave)
     /* 存檔（feat/save-load）：離開時儲存；
      * 暫停選單「不存檔離開」時跳過，其餘（關閉視窗／選單離開）皆存 */
     if (doSave) {
-        if (Save_Game(SAVE_FILE, game->world, &game->player, &game->inv))
+        if (Save_Game(SAVE_FILE, game->world, &game->player, &game->inv,
+                      &game->mobs))
             TraceLog(LOG_INFO, "已儲存：%s", SAVE_FILE);
         else
             TraceLog(LOG_WARNING, "存檔失敗：%s", SAVE_FILE);
@@ -156,13 +195,65 @@ static void ShutdownGame(Game *game, bool doSave)
  * 更新：狀態機分派
  * ============================================================ */
 
-/* 選取目標更新：自攝影機沿視角做 DDA 射線投射 */
+/* ============================================================
+ * 水 aware 射線（feat/tools）：Blocks_Raycast 會穿透流體，
+ * 水桶取水需沿射線取樣找第一個水方塊；遇 solid 方塊即停止
+ * （水在固體後方不可取）。取樣步長 0.1 格。
+ * ============================================================ */
+static bool WaterRaycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
+                         float maxDist, BlockPos *out, float *tOut)
+{
+    if (Vector3LengthSqr(dir) < 1e-8f) return false;
+    Vector3 d = Vector3Normalize(dir);
+
+    for (float t = 0.0f; t <= maxDist; t += 0.1f) {
+        Vector3 p = Vector3Add(origin, Vector3Scale(d, t));
+        int bx = (int)floorf(p.x);
+        int by = (int)floorf(p.y);
+        int bz = (int)floorf(p.z);
+        u8 id = BlockWorld_Get(world, bx, by, bz);
+        if (Blocks_GetDef(id)->solid) return false;  /* 固體擋住 */
+        if (id == BLOCK_WATER) {
+            if (out)  *out  = (BlockPos){ bx, by, bz };
+            if (tOut) *tOut = t;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 選取目標更新：DDA 射線投射＋動物／水射線，自動切換副手道具 */
 static void UpdateSelection(Game *game)
 {
     Vector3 dir = Player_Dir(&game->player);
     game->hasHit = Blocks_Raycast(game->world, game->camera.position, dir,
                                   MC_REACH_DIST, &game->hitBlock,
                                   &game->hitNormal, &game->hitDist);
+
+    /* 動物射線（AABB） */
+    float mobT = 0.0f;
+    int mobIdx = Mobs_Raycast(&game->mobs, game->camera.position, dir,
+                              MC_REACH_DIST, &mobT);
+    game->mobTarget = mobIdx;
+    game->mobDist   = mobT;
+
+    /* 水射線（水桶目標） */
+    float wt = 0.0f;
+    game->waterHit = WaterRaycast(game->world, game->camera.position, dir,
+                                  MC_REACH_DIST, &game->waterTarget, &wt);
+    game->waterDist = wt;
+
+    /* 自動切換：動物優先（近→刀、遠→弓），其次水→水桶，
+     * 再次 solid 方塊→鎬，無目標→空手 */
+    if (mobIdx >= 0 && (!game->hasHit || mobT <= game->hitDist)) {
+        game->tool = (mobT < KNIFE_RANGE) ? TOOL_KNIFE : TOOL_BOW;
+    } else if (game->waterHit && (!game->hasHit || wt <= game->hitDist)) {
+        game->tool = TOOL_BUCKET;
+    } else if (game->hasHit) {
+        game->tool = TOOL_PICKAXE;
+    } else {
+        game->tool = TOOL_NONE;
+    }
 }
 
 /* 重設破壞進度（放開／換目標／破壞完成時） */
@@ -173,60 +264,109 @@ static void ResetMining(Game *game)
     game->mineFrac = 0.0f;
 }
 
-/* 左鍵持續破壞（依方塊硬度累積進度）、右鍵放置／餵食動物 */
+/* 左鍵持續破壞（鎬）、近戰（刀）、發射箭矢（弓）；
+ * 右鍵：水桶取水優先，其次餵食動物／放置方塊 */
 static void UpdateBlockInteraction(Game *game)
 {
-    /* ---- 左鍵：按住持續破壞，進度依 hardness 累積 ---- */
-    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-        /* 放開：重設進度（裂痕消失） */
-        ResetMining(game);
-    } else if (game->hasHit) {
-        u8 id = BlockWorld_Get(game->world,
-                               game->hitBlock.x, game->hitBlock.y,
-                               game->hitBlock.z);
-        const BlockDef *def = Blocks_GetDef(id);
-
-        /* 目標換格：進度重設 */
-        if (game->mining &&
-            (game->mineBlock.x != game->hitBlock.x ||
-             game->mineBlock.y != game->hitBlock.y ||
-             game->mineBlock.z != game->hitBlock.z))
+    /* ---- 左鍵 ---- */
+    if (game->tool == TOOL_PICKAXE) {
+        /* 鎬：按住持續破壞，進度依 hardness 累積 */
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
             ResetMining(game);
+        } else if (game->hasHit) {
+            u8 id = BlockWorld_Get(game->world,
+                                   game->hitBlock.x, game->hitBlock.y,
+                                   game->hitBlock.z);
+            const BlockDef *def = Blocks_GetDef(id);
 
-        if (!def->indestructible && def->hardness > 0.0f) {
-            game->mining = true;
-            game->mineBlock = game->hitBlock;
-            game->mineProgress += GetFrameTime();
-            game->mineFrac = game->mineProgress / def->hardness;
-            if (game->mineFrac > 1.0f) game->mineFrac = 1.0f;
+            /* 目標換格：進度重設 */
+            if (game->mining &&
+                (game->mineBlock.x != game->hitBlock.x ||
+                 game->mineBlock.y != game->hitBlock.y ||
+                 game->mineBlock.z != game->hitBlock.z))
+                ResetMining(game);
 
-            if (game->mineProgress >= def->hardness) {
-                /* 破壞完成：移除方塊＋收入物品欄＋音效，重設進度 */
-                BlockWorld_Set(game->world,
-                               game->hitBlock.x, game->hitBlock.y,
-                               game->hitBlock.z, BLOCK_AIR);
-                Rendering_MarkDirty(game->renderer,
-                                    game->hitBlock.x, game->hitBlock.z);
-                Fluid_Notify(game->fluid, game->world,
-                             game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
-                Inv_AddBlock(&game->inv, id);
-                Audio_PlayBreak(id);
-                /* 重力（fix/falling-physics）：檢查被挖格 6 相鄰格群組 */
-                Falling_Notice(game->falling, game->world,
-                               game->hitBlock.x, game->hitBlock.y,
-                               game->hitBlock.z, false);
+            if (!def->indestructible && def->hardness > 0.0f) {
+                game->mining = true;
+                game->mineBlock = game->hitBlock;
+                game->mineProgress += GetFrameTime();
+                game->mineFrac = game->mineProgress / def->hardness;
+                if (game->mineFrac > 1.0f) game->mineFrac = 1.0f;
+
+                if (game->mineProgress >= def->hardness) {
+                    /* 破壞完成：移除方塊＋收入物品欄＋音效，重設進度 */
+                    BlockWorld_Set(game->world,
+                                   game->hitBlock.x, game->hitBlock.y,
+                                   game->hitBlock.z, BLOCK_AIR);
+                    Rendering_MarkDirty(game->renderer,
+                                        game->hitBlock.x, game->hitBlock.z);
+                    Fluid_Notify(game->fluid, game->world,
+                                 game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
+                    Inv_AddBlock(&game->inv, id);
+                    Audio_PlayBreak(id);
+                    /* 重力（fix/falling-physics）：檢查被挖格 6 相鄰格群組 */
+                    Falling_Notice(game->falling, game->world,
+                                   game->hitBlock.x, game->hitBlock.y,
+                                   game->hitBlock.z, false);
+                    ResetMining(game);
+                }
+            } else {
+                /* 不可破壞／流體：不顯示進度 */
                 ResetMining(game);
             }
         } else {
-            /* 不可破壞／流體：不顯示進度 */
             ResetMining(game);
         }
     } else {
+        /* 非鎬工具：不累積破壞進度 */
         ResetMining(game);
     }
 
-    /* ---- 右鍵：餵食動物優先於放置方塊（比距離） ---- */
+    /* 刀：近戰動物（左鍵按住，有冷卻）；
+     * 冷卻於持刀期間持續遞減（放開滑鼠不重置，避免連點超出冷卻），
+     * 切換至其他道具時重置 */
+    if (game->tool == TOOL_KNIFE) {
+        if (game->knifeCd > 0.0f) game->knifeCd -= GetFrameTime();
+        if (game->mobTarget >= 0 &&
+            IsMouseButtonDown(MOUSE_BUTTON_LEFT) &&
+            game->knifeCd <= 0.0f) {
+            Mobs_Damage(&game->mobs, game->mobTarget, KNIFE_DMG, &game->inv);
+            game->knifeCd = KNIFE_CD;
+            game->mobTarget = -1;   /* 動物可能已死亡移除，索引失效 */
+        }
+    } else {
+        game->knifeCd = 0.0f;
+    }
+
+    /* 弓：左鍵按下發射箭矢（每次點擊一發） */
+    if (game->tool == TOOL_BOW && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (game->arrowCount < ARROW_MAX) {
+            Vector3 dir = Player_Dir(&game->player);
+            Arrow *a = &game->arrows[game->arrowCount++];
+            a->pos  = game->camera.position;
+            a->vel  = Vector3Scale(dir, ARROW_SPEED);
+            a->life = ARROW_RANGE / ARROW_SPEED;
+        }
+    }
+
+    /* ---- 右鍵 ---- */
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        /* 水桶：取水優先（移除水方塊＋收入物品欄＋喚醒流體） */
+        if (game->tool == TOOL_BUCKET && game->waterHit) {
+            BlockWorld_Set(game->world,
+                           game->waterTarget.x, game->waterTarget.y,
+                           game->waterTarget.z, BLOCK_AIR);
+            Rendering_MarkDirty(game->renderer,
+                                game->waterTarget.x, game->waterTarget.z);
+            Fluid_Notify(game->fluid, game->world,
+                         game->waterTarget.x, game->waterTarget.y,
+                         game->waterTarget.z);
+            Inv_AddBlock(&game->inv, BLOCK_WATER);
+            Audio_PlayPlace(BLOCK_WATER);
+            return;
+        }
+
+        /* 餵食動物優先於放置方塊（比距離） */
         float mobT = 0.0f;
         int mobIdx = Mobs_Raycast(&game->mobs, game->camera.position,
                                   Player_Dir(&game->player),
@@ -241,6 +381,9 @@ static void UpdateBlockInteraction(Game *game)
         /* 選取格必須有方塊才能放置（物品欄初始為空，需先破壞收集） */
         BlockID placeId = Inv_SelectedBlock(&game->inv);
         if (placeId == BLOCK_AIR || Inv_SelectedCount(&game->inv) <= 0)
+            return;
+        /* 非放置性物品（肉／羽毛等掉落物、水）不能放置 */
+        if (!Blocks_GetDef(placeId)->placeable)
             return;
 
         BlockPos target = {
@@ -286,6 +429,41 @@ static void UpdateInventory(Game *game)
         int sel = (game->inv.selected + (int)(wheel > 0.0f ? 1 : -1)) % n;
         if (sel < 0) sel += n;
         game->inv.selected = sel;
+    }
+}
+
+/* 箭矢更新（feat/tools）：直線飛行、命中動物／固體方塊或生命耗盡消滅 */
+static void UpdateArrows(Game *game, float dt)
+{
+    for (int i = game->arrowCount - 1; i >= 0; i--) {
+        Arrow *a = &game->arrows[i];
+        Vector3 oldPos = a->pos;                 /* 移動前位置（命中判定用） */
+        a->pos = Vector3Add(a->pos, Vector3Scale(a->vel, dt));
+        a->life -= dt;
+
+        /* 命中動物？（自舊位置沿本幀飛行段射線，避免高速穿透） */
+        Vector3 dir = Vector3Normalize(a->vel);
+        float travel = Vector3Length(a->vel) * dt;
+        int hit = Mobs_Raycast(&game->mobs, oldPos, dir, travel + 0.1f, NULL);
+        if (hit >= 0) {
+            Mobs_HitByArrow(&game->mobs, hit, ARROW_DMG, &game->inv);
+            a->life = 0.0f;
+        }
+
+        /* 命中固體方塊？ */
+        if (a->life > 0.0f) {
+            int bx = (int)floorf(a->pos.x);
+            int by = (int)floorf(a->pos.y);
+            int bz = (int)floorf(a->pos.z);
+            if (Blocks_GetDef(BlockWorld_Get(game->world, bx, by, bz))->solid)
+                a->life = 0.0f;
+        }
+
+        /* 消滅：與最後一支交換移除（倒遍歷安全） */
+        if (a->life <= 0.0f) {
+            game->arrows[i] = game->arrows[game->arrowCount - 1];
+            game->arrowCount--;
+        }
     }
 }
 
@@ -356,6 +534,9 @@ static void UpdatePlaying(Game *game, float dt)
 
     /* 流體（feat/fluid）：水流動模擬（受方塊變動影響的水） */
     Fluid_Update(game->fluid, game->world, game->renderer);
+
+    /* 箭矢（feat/tools）：飛行與命中判定 */
+    UpdateArrows(game, dt);
 
     UpdateSelection(game);
     UpdateBlockInteraction(game);
@@ -506,6 +687,14 @@ static void DrawPlaying(const Game *game)
         /* 動物（feat/mobs）：身體＋頭部＋愛心粒子 */
         Mobs_Draw(&game->mobs);
 
+        /* 箭矢（feat/tools）：短線段表示飛行中的箭 */
+        for (int i = 0; i < game->arrowCount; i++) {
+            const Arrow *a = &game->arrows[i];
+            Vector3 tail = Vector3Subtract(
+                a->pos, Vector3Scale(Vector3Normalize(a->vel), 0.35f));
+            DrawLine3D(tail, a->pos, (Color){ 90, 70, 50, 255 });
+        }
+
         /* 選取目標高亮 */
         if (game->hasHit) {
             DrawCubeWires((Vector3){ game->hitBlock.x + 0.5f,
@@ -530,6 +719,7 @@ static void DrawHudOverlay(const Game *game)
         .fps    = GetFPS(),
         /* 破壞進度 0..1；-1 表示未在破壞（HUD 不顯示時間條） */
         .mineProgress = game->mining ? game->mineFrac : -1.0f,
+        .tool   = game->tool,
     };
     Gui_DrawHud(&hud);
 }

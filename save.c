@@ -2,13 +2,13 @@
  * save.c - 存檔／讀檔實作（feat/save-load）
  *
  * 實作要點：
- *   - 存檔內容：玩家位置／視角、物品欄、方塊差異（delta）
+ *   - 存檔內容：玩家位置／視角、物品欄、動物、方塊差異（delta）
  *   - 方塊差異偵測：以 worldgen 重生成參考世界，逐格比對，
  *     只記錄與生成結果不同的方塊（玩家破壞／放置）
  *   - 載入：呼叫端先 WorldGen_Generate 重建地形，本函數再套(player)delta
  *   - 二進位格式：magic + version + 玩家 + 物品欄（方塊 ID＋數量）
- *     + delta 清單（平台皆小端序，直接fwrite/fread基本型別）；
- *     v1 舊存檔（無數量欄）載入時自動移轉
+ *     + delta 清單 + 動物清單（平台皆小端序，直接fwrite/fread基本型別）；
+ *     v1 舊存檔（無數量欄）載入時自動移轉；v1/v2 無動物資料
  */
 #include "save.h"
 #include "worldgen.h"
@@ -29,7 +29,8 @@ static bool WritePrimitive(const void *data, size_t sz, FILE *f)
 bool Save_Game(const char *path,
                const BlockWorld *world,
                const Player *player,
-               const Inventory *inv)
+               const Inventory *inv,
+               const MobSystem *mobs)
 {
     if (!path || !world || !player || !inv) return false;
 
@@ -130,6 +131,34 @@ bool Save_Game(const char *path,
         ok = ok && WritePrimitive(&deltas[i].id, sizeof(deltas[i].id), f);
     }
 
+    /* 動物（v3）：型別／腳底位置／面朝／生命／行走狀態；
+     * heartTimer／hurtTimer 為暫時性效果，不儲存 */
+    u32 mc = mobs ? (u32)mobs->count : 0u;
+    ok = ok && WritePrimitive(&mc, sizeof(mc), f);
+    for (u32 i = 0; i < mc && ok; i++) {
+        const Mob *m = &mobs->mobs[i];
+        u8    type        = (u8)m->type;
+        float x           = m->body.pos.x;
+        float y           = m->body.pos.y;
+        float z           = m->body.pos.z;
+        float yaw         = m->yaw;
+        float health      = m->health;
+        u8    walking     = m->walking ? 1u : 0u;
+        float walkPhase   = m->walkPhase;
+        float wanderTimer = m->wanderTimer;
+        float soundTimer  = m->soundTimer;
+        ok = ok && WritePrimitive(&type,  sizeof(type),  f);
+        ok = ok && WritePrimitive(&x,     sizeof(x),     f);
+        ok = ok && WritePrimitive(&y,     sizeof(y),     f);
+        ok = ok && WritePrimitive(&z,     sizeof(z),     f);
+        ok = ok && WritePrimitive(&yaw,   sizeof(yaw),   f);
+        ok = ok && WritePrimitive(&health,sizeof(health),f);
+        ok = ok && WritePrimitive(&walking,sizeof(walking),f);
+        ok = ok && WritePrimitive(&walkPhase,  sizeof(walkPhase),  f);
+        ok = ok && WritePrimitive(&wanderTimer,sizeof(wanderTimer),f);
+        ok = ok && WritePrimitive(&soundTimer, sizeof(soundTimer), f);
+    }
+
     free(deltas);
     fclose(f);
     return ok;
@@ -148,9 +177,12 @@ static bool ReadPrimitive(void *data, size_t sz, FILE *f)
 bool Load_Game(const char *path,
                BlockWorld *world,
                Player *player,
-               Inventory *inv)
+               Inventory *inv,
+               MobSystem *mobs,
+               bool *mobsLoaded)
 {
     if (!path || !world || !player || !inv) return false;
+    if (mobsLoaded) *mobsLoaded = false;
 
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -160,7 +192,8 @@ bool Load_Game(const char *path,
     ok = ok && ReadPrimitive(&magic, sizeof(magic), f);
     ok = ok && ReadPrimitive(&ver, sizeof(ver), f);
     if (!ok || magic != SAVE_MAGIC ||
-        (ver != 1u && ver != SAVE_VERSION)) {   /* v1 舊存檔可移轉 */
+        (ver != 1u && ver != 2u && ver != SAVE_VERSION)) {
+        /* v1/v2 舊存檔可移轉（無動物資料） */
         fclose(f);
         return false;
     }
@@ -219,6 +252,45 @@ bool Load_Game(const char *path,
         ok = ok && ReadPrimitive(&id, sizeof(id), f);
         if (ok && id < BLOCK_ID_COUNT)
             BlockWorld_Set(world, x, y, z, (BlockID)id);
+    }
+
+    /* 動物（v3）：v1/v2 舊存檔無此區段（mobsLoaded 保持 false，
+     * 呼叫端須自行 Mobs_Init）；mobs 為 NULL 時跳過 */
+    if (ok && ver >= 3u) {
+        u32 mc = 0;
+        ok = ok && ReadPrimitive(&mc, sizeof(mc), f);
+        if (ok && mobs) {
+            mobs->count = 0;
+            for (u32 i = 0; i < mc && ok; i++) {
+                u8    type, walking;
+                float x, y, z, yaw, health, walkPhase, wanderTimer, soundTimer;
+                ok = ok && ReadPrimitive(&type,  sizeof(type),  f);
+                ok = ok && ReadPrimitive(&x,     sizeof(x),     f);
+                ok = ok && ReadPrimitive(&y,     sizeof(y),     f);
+                ok = ok && ReadPrimitive(&z,     sizeof(z),     f);
+                ok = ok && ReadPrimitive(&yaw,   sizeof(yaw),   f);
+                ok = ok && ReadPrimitive(&health,sizeof(health),f);
+                ok = ok && ReadPrimitive(&walking,sizeof(walking),f);
+                ok = ok && ReadPrimitive(&walkPhase,  sizeof(walkPhase),  f);
+                ok = ok && ReadPrimitive(&wanderTimer,sizeof(wanderTimer),f);
+                ok = ok && ReadPrimitive(&soundTimer, sizeof(soundTimer), f);
+                if (ok && type < (u8)MOB_TYPE_COUNT && mobs->count < MOBS_MAX) {
+                    Mob *m = &mobs->mobs[mobs->count++];
+                    m->type = (MobType)type;
+                    Physics_Init(&m->body, x, y, z);
+                    Mobs_ApplyTraits(m);   /* 依型別還原physical尺寸 */
+                    m->yaw         = yaw;
+                    m->health      = health;
+                    m->walking     = walking != 0u;
+                    m->walkPhase   = walkPhase;
+                    m->wanderTimer = wanderTimer;
+                    m->soundTimer  = soundTimer;
+                    m->heartTimer  = 0.0f;
+                    m->hurtTimer   = 0.0f;
+                }
+            }
+            if (ok) *mobsLoaded = true;
+        }
     }
 
     fclose(f);

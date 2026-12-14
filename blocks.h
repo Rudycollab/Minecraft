@@ -32,9 +32,14 @@ typedef enum BlockID {
     BLOCK_WATER      = 7,
     BLOCK_LAVA       = 8,
     BLOCK_BEDROCK    = 9,
+    /* 動物掉落物（worldgen 不生成；僅由物品欄／掉落取得） */
+    BLOCK_WOOL       = 10,  /* 羊毛（羊掉落；可放置） */
+    BLOCK_BEEF       = 11,  /* 牛肉（牛掉落；不可放置） */
+    BLOCK_PORK       = 12,  /* 豬肉（豬掉落；不可放置） */
+    BLOCK_FEATHER    = 13,  /* 羽毛（雞掉落；不可放置） */
 } BlockID;
 
-#define BLOCK_ID_COUNT 10
+#define BLOCK_ID_COUNT 14
 
 /* 方塊屬性 */
 typedef struct BlockDef {
@@ -43,6 +48,7 @@ typedef struct BlockDef {
     bool solid;              /* 阻擋碰撞（feat/physics 使用） */
     bool transparent;        /* 渲染剔除、透光用 */
     bool indestructible;     /* 不可破壞（BEDROCK） */
+    bool placeable;          /* 可由物品欄放置（肉／羽毛等掉落物 false） */
     float hardness;          /* 破壞所需秒數（時間條／裂痕進度用；
                               * indestructible 方塊不使用此值） */
 } BlockDef;
