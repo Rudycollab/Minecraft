@@ -2,17 +2,34 @@
  * gui.c - 圖形介面實作（feat/gui）
  *
  * 實作要點：
- *   - 字型：LoadFont 載入 external/fonts/ui.ttf（Noto Sans TC 子集）；
- *     載入失敗退回 GetFontDefault()，遊戲仍可執行（中文顯示為豆腐）。
+ *   - 字型：LoadFontEx 載入 external/fonts/ui.ttf（Noto Sans TC 子集）；
+ *     相對路徑失敗時（例如從終端機啟動、工作目錄不同）改以「exe 所在
+ *     目錄＋相對路徑」重試；仍失敗才退回 GetFontDefault()（豆腐字）。
  *   - HUD：快捷列、狀態列（含玩家座標）、十字準星，全部以 UI 字型繪製。
  *   - 選單：主選單（開始／結束）與暫停選單（繼續／存檔並離開／不存檔離開），
  *     以矩形按鈕偵測滑鼠懸停與左鍵點擊。
  *
  * 依賴方向：core -> gui -> blocks/player（只讀）。
  */
+
+/* -std=c11（嚴格 ISO C）下 glibc 隱藏 POSIX 宣告，
+ * 需先啟用 _POSIX_C_SOURCE 才能使用 readlink()（Linux 取得 exe 路徑） */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "gui.h"
 #include "ui_codepoints.h"
 #include "raylib.h"
+#include <stdio.h>
+#include <string.h>
+#ifdef _WIN32
+/* 不引入 windows.h：其 Rectangle／CloseWindow／ShowCursor／DrawTextEx
+ * 與 raylib 同名符號衝突。此處只需 GetModuleFileNameA()，直接宣告原型 */
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *, char *, unsigned long);
+#else
+#include <unistd.h>
+#endif
 
 /* ============================================================
  * 字型與文字工具
@@ -21,12 +38,48 @@
 static Font guiFont;      /* 實際使用字型（載入失敗時為預設字型） */
 static bool guiFontLoaded; /* guiFont 是否為外部載入（ unload 判斷用） */
 
+/* 取得執行檔所在目錄（含結尾分隔符，如 "C:\game\" 或 "/home/rudy/game/"）；
+ * 失敗回傳 0。用於相對路徑找不到檔案時，改以 exe 位置重試。 */
+static int Gui_ExeDirectory(char *out, int capacity)
+{
+    char path[4096];
+    char sep;
+#ifdef _WIN32
+    unsigned long len = GetModuleFileNameA(NULL, path, (unsigned long)sizeof(path));
+    if (len == 0 || len >= sizeof(path)) return 0;
+    sep = '\\';
+#else
+    ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (len <= 0) return 0;
+    path[len] = '\0';
+    sep = '/';
+#endif
+    char *slash = strrchr(path, sep);
+    if (slash == NULL) return 0;
+    if ((int)(slash - path + 1) >= capacity) return 0;
+    memcpy(out, path, (size_t)(slash - path + 1)); /* 含分隔符 */
+    out[slash - path + 1] = '\0';
+    return 1;
+}
+
 void Gui_LoadFont(const char *path)
 {
     /* 注意：LoadFont() 只載入預設 ASCII 字符集（95 字形），
      * 中文會變成 "?"；必須用 LoadFontEx() 明確傳入 UI 碼位表 */
     guiFont = LoadFontEx(path, 64, UI_CODEPOINTS, UI_CODEPOINT_COUNT);
     guiFontLoaded = (guiFont.texture.id > 0);
+    if (!guiFontLoaded) {
+        /* 相對路徑依存工作目錄：從終端機／shortcut 啟動時工作目錄
+         * 可能不是 exe 所在資料夾，改以「exe 目錄＋相對路徑」重試 */
+        char dir[4096];
+        char full[5120];
+        if (Gui_ExeDirectory(dir, (int)sizeof(dir))) {
+            snprintf(full, sizeof(full), "%s%s", dir, path);
+            guiFont = LoadFontEx(full, 64, UI_CODEPOINTS, UI_CODEPOINT_COUNT);
+            guiFontLoaded = (guiFont.texture.id > 0);
+            if (guiFontLoaded) path = full;
+        }
+    }
     if (!guiFontLoaded) {
         TraceLog(LOG_WARNING, "UI 字型載入失敗，改用預設字型：%s", path);
         guiFont = GetFontDefault();
