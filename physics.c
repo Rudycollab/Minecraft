@@ -28,6 +28,14 @@
 
 #define PHYSICS_EYE_OFFSET     0.18f  /* 眼睛距頭頂的距離 */
 
+/*
+ * 接觸判定 epsilon：AABB 精確貼合方塊表面時，浮點誤差（如 1.3-0.3 != 1.0）
+ * 會讓「貼合」被誤判為「嵌入」，Y 軸解析因而把玩家吸附到樹幹／樹冠頂端
+ * （撞樹即傳送 bug）。加入此 epsilon 後，貼合（含 1e-4 以內的誤差）不算
+ * 重疊；任何真正嵌入（>= 每幀最小位移 ~0.009）仍正常解析。
+ */
+#define PHYSICS_CONTACT_EPS    0.0001f
+
 /* ============================================================
  * 內部工具
  * ============================================================ */
@@ -94,14 +102,18 @@ static float *AxisPtr(PhysicsBody *b, int axis)
     return &b->pos.z;
 }
 
-/* 方塊 (x,y,z) 是否與剛體 AABB 重疊（嚴格半開區間測試） */
+/* 方塊 (x,y,z) 是否與剛體 AABB 重疊（嚴格半開區間測試＋接觸 epsilon，
+ * 精確貼合不算重疊，見 PHYSICS_CONTACT_EPS） */
 static bool OverlapsSolidAABB(const PhysicsBody *b, const BlockWorld *w,
                               int x, int y, int z)
 {
     if (!SolidAt(w, x, y, z)) return false;
-    return (x < BodyMax(b, 0)) && (x + 1.0f > BodyMin(b, 0)) &&
-           (y < BodyMax(b, 1)) && (y + 1.0f > BodyMin(b, 1)) &&
-           (z < BodyMax(b, 2)) && (z + 1.0f > BodyMin(b, 2));
+    return (x < BodyMax(b, 0) - PHYSICS_CONTACT_EPS) &&
+           (x + 1.0f > BodyMin(b, 0) + PHYSICS_CONTACT_EPS) &&
+           (y < BodyMax(b, 1) - PHYSICS_CONTACT_EPS) &&
+           (y + 1.0f > BodyMin(b, 1) + PHYSICS_CONTACT_EPS) &&
+           (z < BodyMax(b, 2) - PHYSICS_CONTACT_EPS) &&
+           (z + 1.0f > BodyMin(b, 2) + PHYSICS_CONTACT_EPS);
 }
 
 /* ============================================================
