@@ -30,6 +30,7 @@
 #include "gui.h"
 #include "audio.h"
 #include "mobs.h"
+#include "fluid.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -46,6 +47,7 @@ typedef struct Game {
     Rendering  *renderer;      /* chunk mesh 渲染（feat/rendering） */
     Inventory   inv;           /* 物品欄快捷列（feat/blocks） */
     MobSystem   mobs;          /* 動物系統（feat/mobs） */
+    Fluid      *fluid;         /* 流體模擬（feat/fluid） */
     bool        hasHit;        /* 是否正選取到方塊 */
     BlockPos    hitBlock;      /* 選取中方塊座標 */
     Vector3     hitNormal;     /* 選取方塊被進入的面（放置往外推用） */
@@ -90,6 +92,7 @@ static void InitGame(Game *game)
     game->mineBlock = (BlockPos){ 0, 0, 0 };
 
     game->world = BlockWorld_Create();
+    game->fluid = Fluid_Create();
     /* 地形生成（feat/world-gen）：初始載入 9x9 chunk（半徑 MC_WORLD_RADIUS） */
     WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
                       -MC_WORLD_RADIUS, MC_WORLD_RADIUS);
@@ -136,6 +139,7 @@ static void ShutdownGame(Game *game, bool doSave)
 
     Gui_UnloadFont();
     Rendering_Destroy(game->renderer);
+    Fluid_Destroy(game->fluid);
     BlockWorld_Destroy(game->world);
     Audio_Shutdown();
     CloseWindow();
@@ -196,6 +200,8 @@ static void UpdateBlockInteraction(Game *game)
                                game->hitBlock.z, BLOCK_AIR);
                 Rendering_MarkDirty(game->renderer,
                                     game->hitBlock.x, game->hitBlock.z);
+                Fluid_Notify(game->fluid, game->world,
+                             game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
                 Audio_PlayBreak(id);
                 ResetMining(game);
             }
@@ -239,6 +245,8 @@ static void UpdateBlockInteraction(Game *game)
                            target.x, target.y, target.z,
                            placeId);
             Rendering_MarkDirty(game->renderer, target.x, target.z);
+            Fluid_Notify(game->fluid, game->world,
+                         target.x, target.y, target.z);
             Audio_PlayPlace(placeId);   /* 音效（feat/audio） */
         }
     }
@@ -317,6 +325,9 @@ static void UpdatePlaying(Game *game, float dt)
 
     /* 動物（feat/mobs）：漫遊 AI＋物理＋叫聲（玩家位置供音量衰減） */
     Mobs_Update(&game->mobs, game->world, dt, game->camera.position);
+
+    /* 流體（feat/fluid）：水流動模擬（受方塊變動影響的水） */
+    Fluid_Update(game->fluid, game->world, game->renderer);
 
     UpdateSelection(game);
     UpdateBlockInteraction(game);
