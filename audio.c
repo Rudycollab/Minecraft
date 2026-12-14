@@ -5,7 +5,7 @@
  *   - 無外部音效素材檔：初始化時於記憶體中合成 16-bit 單聲道 PCM
  *     （噪音脈衝＋正弦掃描），自行組出 RIFF/WAVE 標頭位元組後，
  *     經 LoadWaveFromMemory(".wav", ...) + LoadSoundFromWave 載入。
- *     樣本率 22050 Hz、最長 0.25 秒，單一音效僅數 KB。
+ *     樣本率 22050 Hz、最長 1 秒，單一音效僅數 KB～數百 KB。
  *   - 每次播放前以 SetSoundPitch 套用輕微隨機音高變化，避免單調。
  *   - 音訊裝置不可用時（IsAudioDeviceReady() == false，
  *     如無音效的環境）所有播放介面為 no-op，遊戲照常執行。
@@ -24,7 +24,7 @@
  * ============================================================ */
 
 #define AUDIO_SAMPLE_RATE   22050  /* 合成樣本率（Hz） */
-#define AUDIO_MAX_SAMPLES   (AUDIO_SAMPLE_RATE / 4)  /* 最長 0.25 秒 */
+#define AUDIO_MAX_SAMPLES   AUDIO_SAMPLE_RATE  /* 最長 1 秒（動物叫聲較長） */
 
 /* 音效索引 */
 enum SoundIndex {
@@ -34,6 +34,10 @@ enum SoundIndex {
     SND_JUMP,      /* 跳躍 */
     SND_LAND,      /* 落地 */
     SND_UI,        /* UI 點擊 */
+    SND_COW,       /* 牛叫聲 */
+    SND_SHEEP,     /* 羊叫聲 */
+    SND_PIG,       /* 豬叫聲 */
+    SND_CHICKEN,   /* 雞叫聲 */
     SND_COUNT
 };
 
@@ -124,6 +128,26 @@ static void SynthSweep(float *out, int count, float f0, float f1,
     }
 }
 
+/* 合成的叫聲：掃頻正弦＋抖動（vibrato）與顫音（tremolo），
+ * 模擬動物叫聲的共鳴起伏；tremoloHz 為振幅抖動頻率（Hz） */
+static void SynthVoice(float *out, int count, float f0, float f1,
+                       float tremoloHz, float tremoloDepth,
+                       float amp, float decay)
+{
+    float phase = 0.0f;
+    for (int i = 0; i < count; i++) {
+        float t = (float)i / (float)count;
+        float f = f0 + (f1 - f0) * t;
+        phase += 2.0f * PI * f / (float)AUDIO_SAMPLE_RATE;
+        float trem = 1.0f - tremoloDepth * 0.5f *
+                     (1.0f + sinf(2.0f * PI * tremoloHz *
+                                  (float)i / (float)AUDIO_SAMPLE_RATE));
+        float env = (t < 0.06f) ? t / 0.06f
+                                : expf(-(t - 0.06f) * decay);
+        out[i] = sinf(phase) * trem * env * amp;
+    }
+}
+
 /* 合成樣本 -> WAV 位元組 -> Sound；失敗回傳 false */
 static bool LoadSynth(Sound *out, const float *samples, int count)
 {
@@ -183,6 +207,34 @@ static int LoadAllSounds(void)
     SynthSweep(buf, n, 880.0f, 660.0f, 0.45f, 30.0f);
     soundsLoaded[SND_UI] = LoadSynth(&sounds[SND_UI], buf, n);
     if (soundsLoaded[SND_UI]) loaded++;
+
+    /* 牛：低頻「哞」——慢掃頻＋輕微顫音，較長 */
+    n = AUDIO_SAMPLE_RATE * 60 / 100;
+    SynthVoice(buf, n, 220.0f, 160.0f, 6.0f, 0.35f, 0.75f, 3.5f);
+    soundsLoaded[SND_COW] = LoadSynth(&sounds[SND_COW], buf, n);
+    if (soundsLoaded[SND_COW]) loaded++;
+
+    /* 羊：中頻「咩」——較快顫音，帶一點鼻音感 */
+    n = AUDIO_SAMPLE_RATE * 45 / 100;
+    SynthVoice(buf, n, 370.0f, 320.0f, 9.0f, 0.55f, 0.60f, 5.0f);
+    soundsLoaded[SND_SHEEP] = LoadSynth(&sounds[SND_SHEEP], buf, n);
+    if (soundsLoaded[SND_SHEEP]) loaded++;
+
+    /* 豬：「呼嚕」——低掃頻＋前半混噪音（鼻息感） */
+    n = AUDIO_SAMPLE_RATE * 35 / 100;
+    SynthSweep(buf, n, 260.0f, 140.0f, 0.65f, 12.0f);
+    for (int i = 0; i < n / 2; i++)
+        buf[i] += (GetRandomValue(-1000, 1000) / 1000.0f) * 0.20f;
+    soundsLoaded[SND_PIG] = LoadSynth(&sounds[SND_PIG], buf, n);
+    if (soundsLoaded[SND_PIG]) loaded++;
+
+    /* 雞：「嘰嘰」——高頻短 chirp，先上後下的雙段掃頻 */
+    n = AUDIO_SAMPLE_RATE * 18 / 100;
+    int half = n / 2;
+    SynthSweep(buf, half, 1300.0f, 2400.0f, 0.45f, 10.0f);
+    SynthSweep(buf + half, n - half, 2400.0f, 1100.0f, 0.40f, 14.0f);
+    soundsLoaded[SND_CHICKEN] = LoadSynth(&sounds[SND_CHICKEN], buf, n);
+    if (soundsLoaded[SND_CHICKEN]) loaded++;
 
     return loaded;
 }
@@ -298,4 +350,15 @@ void Audio_PlayLand(float impactSpeed)
 void Audio_PlayUiClick(void)
 {
     Play(SND_UI, 0.50f, 1.0f, 0.0f);
+}
+
+void Audio_PlayAnimal(AnimalSound type)
+{
+    static const int idx[ANIMAL_COUNT] = {
+        SND_COW, SND_SHEEP, SND_PIG, SND_CHICKEN,
+    };
+    if (type < 0 || type >= ANIMAL_COUNT) return;
+    /* 各動物基準音高／音量微調＋隨機音高變化 */
+    static const float vol[ANIMAL_COUNT] = { 0.55f, 0.50f, 0.50f, 0.40f };
+    Play(idx[type], vol[type], 1.0f, 0.10f);
 }

@@ -12,17 +12,18 @@
 /* ============================================================
  * 屬性表
  * ============================================================ */
+/* 屬性表：hardness 為破壞所需秒數（0 表示不可破壞／流體） */
 static const BlockDef blockDefs[BLOCK_ID_COUNT] = {
-    [BLOCK_AIR]     = { "air",     {   0,   0,   0, 255 }, false, true,  false },
-    [BLOCK_STONE]   = { "stone",   { 125, 125, 125, 255 }, true,  false, false },
-    [BLOCK_GRASS]   = { "grass",   {  96, 170,  96, 255 }, true,  false, false },
-    [BLOCK_DIRT]    = { "dirt",    { 134,  96,  67, 255 }, true,  false, false },
-    [BLOCK_SAND]    = { "sand",    { 210, 190, 130, 255 }, true,  false, false },
-    [BLOCK_WOOD]    = { "wood",    { 120,  80,  40, 255 }, true,  false, false },
-    [BLOCK_LEAVES]  = { "leaves",  {  55, 130,  55, 255 }, true,  true,  false },
-    [BLOCK_WATER]   = { "water",   {  50, 100, 200, 160 }, false, true,  false },
-    [BLOCK_LAVA]    = { "lava",    { 255, 120,  20, 255 }, false, true,  false },
-    [BLOCK_BEDROCK] = { "bedrock", {  60,  60,  60, 255 }, true,  false, true  },
+    [BLOCK_AIR]     = { "air",     {   0,   0,   0, 255 }, false, true,  false, 0.0f },
+    [BLOCK_STONE]   = { "stone",   { 125, 125, 125, 255 }, true,  false, false, 1.5f },
+    [BLOCK_GRASS]   = { "grass",   {  96, 170,  96, 255 }, true,  false, false, 0.6f },
+    [BLOCK_DIRT]    = { "dirt",    { 134,  96,  67, 255 }, true,  false, false, 0.5f },
+    [BLOCK_SAND]    = { "sand",    { 210, 190, 130, 255 }, true,  false, false, 0.5f },
+    [BLOCK_WOOD]    = { "wood",    { 120,  80,  40, 255 }, true,  false, false, 1.2f },
+    [BLOCK_LEAVES]  = { "leaves",  {  55, 130,  55, 255 }, true,  true,  false, 0.2f },
+    [BLOCK_WATER]   = { "water",   {  50, 100, 200, 160 }, false, true,  false, 0.0f },
+    [BLOCK_LAVA]    = { "lava",    { 255, 120,  20, 255 }, false, true,  false, 0.0f },
+    [BLOCK_BEDROCK] = { "bedrock", {  60,  60,  60, 255 }, true,  false, true,  0.0f },
 };
 
 const BlockDef *Blocks_GetDef(BlockID id)
@@ -181,10 +182,12 @@ u8 Chunk_Get(const Chunk *chunk, int lx, int y, int lz)
  * hitNormal 為該方塊被進入的面（放置時往外移一格用）。
  * ============================================================ */
 bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
-                    float maxDist, BlockPos *hitBlock, Vector3 *hitNormal)
+                    float maxDist, BlockPos *hitBlock, Vector3 *hitNormal,
+                    float *tOut)
 {
     if (hitBlock) *hitBlock = (BlockPos){ 0, 0, 0 };
     if (hitNormal) *hitNormal = (Vector3){ 0, 0, 0 };
+    if (tOut) *tOut = 0.0f;
     if (Vector3LengthSqr(dir) < 1e-8f) return false;
 
     Vector3 d = Vector3Normalize(dir);
@@ -239,6 +242,7 @@ bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
         if (id != BLOCK_AIR && Blocks_GetDef(id)->solid) {
             if (hitBlock) *hitBlock = (BlockPos){ x, y, z };
             if (hitNormal) *hitNormal = normal;
+            if (tOut) *tOut = t;
             return true;
         }
     }

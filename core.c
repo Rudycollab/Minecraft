@@ -29,6 +29,7 @@
 #include "save.h"
 #include "gui.h"
 #include "audio.h"
+#include "mobs.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -44,9 +45,15 @@ typedef struct Game {
     BlockWorld *world;         /* 方塊世界儲存（feat/blocks） */
     Rendering  *renderer;      /* chunk mesh 渲染（feat/rendering） */
     Inventory   inv;           /* 物品欄快捷列（feat/blocks） */
+    MobSystem   mobs;          /* 動物系統（feat/mobs） */
     bool        hasHit;        /* 是否正選取到方塊 */
     BlockPos    hitBlock;      /* 選取中方塊座標 */
     Vector3     hitNormal;     /* 選取方塊被進入的面（放置往外推用） */
+    float       hitDist;       /* 選取方塊的射線距離（動物優先序比較用） */
+    bool        mining;        /* 是否正持續破壞（左鍵按住中） */
+    BlockPos    mineBlock;     /* 目前破壞中的方塊座標 */
+    float       mineProgress;  /* 破壞進度（已累積秒數） */
+    float       mineFrac;      /* 破壞進度比例 0..1（HUD／裂痕用） */
     bool        noSave;        /* 不存檔離開（暫停選單選擇） */
     bool        cursorCaptured; /* 游標目前是否已鎖定（PLAYING 時） */
     float       stepTimer;      /* 腳步節奏計時器（feat/audio） */
@@ -77,21 +84,31 @@ static void InitGame(Game *game)
     game->noSave = false;
     game->cursorCaptured = false;
     game->stepTimer = 0.0f;
+    game->mining = false;
+    game->mineProgress = 0.0f;
+    game->mineFrac = 0.0f;
+    game->mineBlock = (BlockPos){ 0, 0, 0 };
 
     game->world = BlockWorld_Create();
-    /* 地形生成（feat/world-gen）：初始載入 3x3 chunk */
-    WorldGen_Generate(game->world, -1, 1, -1, 1);
+    /* 地形生成（feat/world-gen）：初始載入 9x9 chunk（半徑 MC_WORLD_RADIUS） */
+    WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
+                      -MC_WORLD_RADIUS, MC_WORLD_RADIUS);
 
     /* 存檔讀取（feat/save-load）：有存檔檔還原玩家／物品欄／方塊差異；
      * 失敗（無檔案或損毀）時重生成地形還原全新世界，再走預設初始化 */
     if (Load_Game(SAVE_FILE, game->world, &game->player, &game->inv)) {
         TraceLog(LOG_INFO, "已載入存檔：%s", SAVE_FILE);
     } else {
-        WorldGen_Generate(game->world, -1, 1, -1, 1); /* 清除可能的部分載入痕跡 */
+        WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
+                          -MC_WORLD_RADIUS, MC_WORLD_RADIUS); /* 清除可能的部分載入痕跡 */
         Inv_Init(&game->inv);
         /* 玩家（feat/player）：自高處生成，靠重力落地 */
         Player_Init(&game->player, 8.0f, 24.0f, 8.0f, 0.0f, -25.0f);
     }
+
+    /* 動物生成（feat/mobs）：世界定案後於地表隨機生成；不存檔，
+     * 每次啟動重新生成 */
+    Mobs_Init(&game->mobs, game->world);
 
     /* chunk mesh 渲染（feat/rendering）：世界資料定案後重建全部 */
     game->renderer = Rendering_Create();
@@ -134,29 +151,74 @@ static void UpdateSelection(Game *game)
     Vector3 dir = Player_Dir(&game->player);
     game->hasHit = Blocks_Raycast(game->world, game->camera.position, dir,
                                   MC_REACH_DIST, &game->hitBlock,
-                                  &game->hitNormal);
+                                  &game->hitNormal, &game->hitDist);
 }
 
-/* 左鍵破壞、右鍵放置（皆作用於目前選取目標） */
+/* 重設破壞進度（放開／換目標／破壞完成時） */
+static void ResetMining(Game *game)
+{
+    game->mining = false;
+    game->mineProgress = 0.0f;
+    game->mineFrac = 0.0f;
+}
+
+/* 左鍵持續破壞（依方塊硬度累積進度）、右鍵放置／餵食動物 */
 static void UpdateBlockInteraction(Game *game)
 {
-    if (!game->hasHit) return;
-
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    /* ---- 左鍵：按住持續破壞，進度依 hardness 累積 ---- */
+    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        /* 放開：重設進度（裂痕消失） */
+        ResetMining(game);
+    } else if (game->hasHit) {
         u8 id = BlockWorld_Get(game->world,
                                game->hitBlock.x, game->hitBlock.y,
                                game->hitBlock.z);
-        if (!Blocks_GetDef(id)->indestructible) {
-            BlockWorld_Set(game->world,
-                           game->hitBlock.x, game->hitBlock.y,
-                           game->hitBlock.z, BLOCK_AIR);
-            Rendering_MarkDirty(game->renderer,
-                                game->hitBlock.x, game->hitBlock.z);
-            Audio_PlayBreak(id);   /* 音效（feat/audio） */
+        const BlockDef *def = Blocks_GetDef(id);
+
+        /* 目標換格：進度重設 */
+        if (game->mining &&
+            (game->mineBlock.x != game->hitBlock.x ||
+             game->mineBlock.y != game->hitBlock.y ||
+             game->mineBlock.z != game->hitBlock.z))
+            ResetMining(game);
+
+        if (!def->indestructible && def->hardness > 0.0f) {
+            game->mining = true;
+            game->mineBlock = game->hitBlock;
+            game->mineProgress += GetFrameTime();
+            game->mineFrac = game->mineProgress / def->hardness;
+            if (game->mineFrac > 1.0f) game->mineFrac = 1.0f;
+
+            if (game->mineProgress >= def->hardness) {
+                /* 破壞完成：移除方塊＋音效，重設進度 */
+                BlockWorld_Set(game->world,
+                               game->hitBlock.x, game->hitBlock.y,
+                               game->hitBlock.z, BLOCK_AIR);
+                Rendering_MarkDirty(game->renderer,
+                                    game->hitBlock.x, game->hitBlock.z);
+                Audio_PlayBreak(id);
+                ResetMining(game);
+            }
+        } else {
+            /* 不可破壞／流體：不顯示進度 */
+            ResetMining(game);
         }
+    } else {
+        ResetMining(game);
     }
 
+    /* ---- 右鍵：餵食動物優先於放置方塊（比距離） ---- */
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        float mobT = 0.0f;
+        int mobIdx = Mobs_Raycast(&game->mobs, game->camera.position,
+                                  Player_Dir(&game->player),
+                                  MC_REACH_DIST, &mobT);
+        if (mobIdx >= 0 && (!game->hasHit || mobT <= game->hitDist)) {
+            Mobs_Feed(&game->mobs, mobIdx);   /* 叫聲＋愛心粒子 */
+            return;
+        }
+
+        if (!game->hasHit) return;
         BlockPos target = {
             game->hitBlock.x + (int)game->hitNormal.x,
             game->hitBlock.y + (int)game->hitNormal.y,
@@ -253,6 +315,9 @@ static void UpdatePlaying(Game *game, float dt)
     game->camera.target = Vector3Add(
         game->camera.position, Vector3Normalize(dir));
 
+    /* 動物（feat/mobs）：漫遊 AI＋物理＋叫聲（玩家位置供音量衰減） */
+    Mobs_Update(&game->mobs, game->world, dt, game->camera.position);
+
     UpdateSelection(game);
     UpdateBlockInteraction(game);
     UpdateInventory(game);
@@ -285,6 +350,103 @@ static void UpdateGame(Game *game, float dt)
 }
 
 /* ============================================================
+ * 破壞裂痕（feat/blocks）：依破壞進度在方塊表面繪製漸增的
+ * 裂痕線。
+ *
+ * 實作要點：
+ *   - 進度分 10 個階段（0..9）：每階段多一條裂痕，既有裂痕
+ *     也變長（段數隨階段增加）。
+ *   - 圖樣由方塊座標＋裂痕編號雜湊決定性產生（同一方塊同一
+ *     圖樣，不會抖動）。
+ *   - 每條裂痕：隨機面上隨機起點，沿面切線方向隨機行走。
+ *   - 色彩用中性深色半透明（alpha 隨階段遞增）：不受色彩矩陣
+ *     偏移影響，混色行為可預測。
+ *   - 線段沿面法線外移 0.01，避免與方塊 mesh z-fighting。
+ * ============================================================ */
+
+/* 決定性雜湊（splitmix32 變體）：同輸入必同輸出 */
+static u32 CrackHash(u32 x)
+{
+    x ^= x >> 16; x *= 0x7feb352dU;
+    x ^= x >> 15; x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+
+static void DrawMiningCracks(const Game *game)
+{
+    if (!game->mining || game->mineFrac <= 0.0f) return;
+
+    float p = game->mineFrac;
+    int stage = (int)(p * 10.0f);          /* 0..9 */
+    if (stage > 9) stage = 9;
+
+    Color crackColor = (Color){ 25, 25, 25, (u8)(70 + stage * 18) };
+    Vector3 o = { (float)game->mineBlock.x,
+                  (float)game->mineBlock.y,
+                  (float)game->mineBlock.z };
+
+    for (int i = 0; i <= stage; i++) {
+        /* 決定性隨機源：方塊座標＋裂痕編號 */
+        u32 h = CrackHash((u32)game->mineBlock.x * 1973u +
+                          (u32)game->mineBlock.y * 9277u +
+                          (u32)game->mineBlock.z * 26699u +
+                          (u32)i * 4409u + 1u);
+
+        /* 隨機面（0..5）與該面上隨機起點 */
+        int face = (int)(h % 6u);
+        float u = 0.15f + 0.7f * (float)((h >> 8) % 1000u) / 1000.0f;
+        float v = 0.15f + 0.7f * (float)((h >> 18) % 1000u) / 1000.0f;
+
+        Vector3 prev = { 0, 0, 0 };
+        Vector3 nrm  = { 0, 0, 0 };
+        switch (face) {
+            case 0:  prev = (Vector3){ u, 0.0f, v }; nrm = (Vector3){  0, -1, 0 }; break; /* 下 */
+            case 1:  prev = (Vector3){ u, 1.0f, v }; nrm = (Vector3){  0,  1, 0 }; break; /* 上 */
+            case 2:  prev = (Vector3){ 0.0f, u, v }; nrm = (Vector3){ -1,  0, 0 }; break; /* -X */
+            case 3:  prev = (Vector3){ 1.0f, u, v }; nrm = (Vector3){  1,  0, 0 }; break; /* +X */
+            case 4:  prev = (Vector3){ u, v, 0.0f }; nrm = (Vector3){  0,  0, -1 }; break; /* -Z */
+            default: prev = (Vector3){ u, v, 1.0f }; nrm = (Vector3){  0,  0,  1 }; break; /* +Z */
+        }
+
+        /* 隨機行走：2~5 段（階段高段數多），方向為面切線平面內
+         * 隨機角度；沿切線方向移動使起點停留在面平面上 */
+        int segs = 2 + (int)((h >> 5) % 3u) + stage / 3;
+        for (int s = 0; s < segs; s++) {
+            h = h * 1664525u + 1013904223u;
+            float ang = (float)((h >> 6) % 1000u) / 1000.0f * 6.283185f;
+            float len = 0.12f + 0.16f * (float)((h >> 14) % 1000u) / 1000.0f;
+
+            Vector3 next = prev;
+            switch (face) {
+                case 0: case 1:   /* 法線 ±Y：切線平面 XZ */
+                    next.x += cosf(ang) * len;
+                    next.z += sinf(ang) * len;
+                    break;
+                case 2: case 3:   /* 法線 ±X：切線平面 YZ */
+                    next.y += cosf(ang) * len;
+                    next.z += sinf(ang) * len;
+                    break;
+                default:          /* 法線 ±Z：切線平面 XY */
+                    next.x += cosf(ang) * len;
+                    next.y += sinf(ang) * len;
+                    break;
+            }
+            /* 夾在面範圍內（法線座標本已是 0 或 1，不受影響） */
+            next.x = Clamp(next.x, 0.0f, 1.0f);
+            next.y = Clamp(next.y, 0.0f, 1.0f);
+            next.z = Clamp(next.z, 0.0f, 1.0f);
+
+            /* 沿法線外移 0.01 避免與 mesh z-fighting */
+            Vector3 a = Vector3Add(o, Vector3Add(prev, Vector3Scale(nrm, 0.01f)));
+            Vector3 b = Vector3Add(o, Vector3Add(next, Vector3Scale(nrm, 0.01f)));
+            DrawLine3D(a, b, crackColor);
+            prev = next;
+        }
+    }
+}
+
+/* ============================================================
  * 繪製：狀態機分派
  * ============================================================ */
 
@@ -297,6 +459,9 @@ static void DrawPlaying(const Game *game)
 
         Rendering_Draw(game->renderer);
 
+        /* 動物（feat/mobs）：身體＋頭部＋愛心粒子 */
+        Mobs_Draw(&game->mobs);
+
         /* 選取目標高亮 */
         if (game->hasHit) {
             DrawCubeWires((Vector3){ game->hitBlock.x + 0.5f,
@@ -305,6 +470,9 @@ static void DrawPlaying(const Game *game)
                           MC_BLOCK_SIZE * 1.02f, MC_BLOCK_SIZE * 1.02f,
                           MC_BLOCK_SIZE * 1.02f, YELLOW);
         }
+
+        /* 破壞裂痕疊加（依進度階段） */
+        DrawMiningCracks(game);
 
     EndMode3D();
 }
@@ -316,6 +484,8 @@ static void DrawHudOverlay(const Game *game)
         .inv    = &game->inv,
         .player = &game->player,
         .fps    = GetFPS(),
+        /* 破壞進度 0..1；-1 表示未在破壞（HUD 不顯示時間條） */
+        .mineProgress = game->mining ? game->mineFrac : -1.0f,
     };
     Gui_DrawHud(&hud);
 }

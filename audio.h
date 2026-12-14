@@ -36,6 +36,21 @@ void Audio_Shutdown(void);
 void Audio_SetMasterVolume(float volume);
 
 /* ============================================================
+ * 動物叫聲（feat/mobs 使用；型別定義於此避免 mobs <-> audio 互相依賴）
+ * ============================================================ */
+
+typedef enum AnimalSound {
+    ANIMAL_COW,
+    ANIMAL_SHEEP,
+    ANIMAL_PIG,
+    ANIMAL_CHICKEN,
+    ANIMAL_COUNT
+} AnimalSound;
+
+/* 播放指定動物叫聲（音高隨機變化由內部處理） */
+void Audio_PlayAnimal(AnimalSound type);
+
+/* ============================================================
  * 音效事件
  * ============================================================ */
 

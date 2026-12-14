@@ -188,6 +188,20 @@ void Gui_DrawHud(const GuiHudData *data)
     /* ---- 十字準星 ---- */
     DrawLine(sw / 2 - 8, sh / 2, sw / 2 + 8, sh / 2, WHITE);
     DrawLine(sw / 2, sh / 2 - 8, sw / 2, sh / 2 + 8, WHITE);
+
+    /* ---- 破壞時間條（準星下方；僅破壞中顯示） ---- */
+    if (data->mineProgress >= 0.0f) {
+        float p = data->mineProgress;
+        if (p > 1.0f) p = 1.0f;
+        const int bw = 64, bh = 6;
+        const int bx = sw / 2 - bw / 2;
+        const int by = sh / 2 + 16;
+        /* 底槽＋進度填充（中性色，不受色彩矩陣偏移影響） */
+        DrawRectangle(bx - 1, by - 1, bw + 2, bh + 2,
+                      (Color){ 0, 0, 0, 170 });
+        DrawRectangle(bx, by, (int)(bw * p), bh,
+                      (Color){ 240, 240, 240, 230 });
+    }
 }
 
 /* ============================================================

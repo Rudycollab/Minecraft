@@ -43,6 +43,8 @@ typedef struct BlockDef {
     bool solid;              /* 阻擋碰撞（feat/physics 使用） */
     bool transparent;        /* 渲染剔除、透光用 */
     bool indestructible;     /* 不可破壞（BEDROCK） */
+    float hardness;          /* 破壞所需秒數（時間條／裂痕進度用；
+                              * indestructible 方塊不使用此值） */
 } BlockDef;
 
 /* ---- 屬性查詢 ---- */
@@ -77,9 +79,11 @@ u8 Chunk_Get(const Chunk *chunk, int lx, int y, int lz);
 /* ============================================================
  * 射線投射（DDA）：回傳 dir 方向第一個 solid 方塊
  * （水等流體穿透，不可被選取；供放置／破壞）
+ * tOut 非 NULL 時寫入射線到該方塊的距離（與動物射線比較用）
  * ============================================================ */
 bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
-                    float maxDist, BlockPos *hitBlock, Vector3 *hitNormal);
+                    float maxDist, BlockPos *hitBlock, Vector3 *hitNormal,
+                    float *tOut);
 
 /* ============================================================
  * 物品欄快捷列
