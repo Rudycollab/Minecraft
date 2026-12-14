@@ -251,18 +251,55 @@ bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
 
 /* ============================================================
  * 物品欄快捷列
+ *
+ * 初始為空（全部 BLOCK_AIR／數量 0）；方塊由破壞收集、
+ * 由放置消耗（接線於 core.c）。
  * ============================================================ */
 void Inv_Init(Inventory *inv)
 {
-    static const BlockID defaults[INV_SLOT_COUNT] = {
-        BLOCK_GRASS, BLOCK_DIRT, BLOCK_STONE, BLOCK_SAND, BLOCK_WOOD,
-        BLOCK_LEAVES, BLOCK_WATER, BLOCK_LAVA, BLOCK_BEDROCK,
-    };
-    memcpy(inv->slots, defaults, sizeof(defaults));
+    memset(inv->slots, 0, sizeof(inv->slots));    /* BLOCK_AIR = 0 */
+    memset(inv->counts, 0, sizeof(inv->counts));
     inv->selected = 0;
 }
 
 BlockID Inv_SelectedBlock(const Inventory *inv)
 {
     return inv->slots[inv->selected];
+}
+
+int Inv_SelectedCount(const Inventory *inv)
+{
+    return inv->counts[inv->selected];
+}
+
+void Inv_AddBlock(Inventory *inv, BlockID id)
+{
+    if (id <= BLOCK_AIR || id >= BLOCK_ID_COUNT) return;
+
+    /* 同類已存在：堆疊（達上限不再增加） */
+    for (int i = 0; i < INV_SLOT_COUNT; i++) {
+        if (inv->slots[i] == id && inv->counts[i] > 0) {
+            if (inv->counts[i] < INV_STACK_MAX) inv->counts[i]++;
+            return;
+        }
+    }
+    /* 放入第一個空格 */
+    for (int i = 0; i < INV_SLOT_COUNT; i++) {
+        if (inv->counts[i] == 0) {
+            inv->slots[i] = id;
+            inv->counts[i] = 1;
+            return;
+        }
+    }
+    /* 物品欄已滿：丟棄 */
+}
+
+void Inv_ConsumeSelected(Inventory *inv)
+{
+    int i = inv->selected;
+    if (inv->counts[i] <= 0) return;
+    if (--inv->counts[i] <= 0) {
+        inv->counts[i] = 0;
+        inv->slots[i] = BLOCK_AIR;
+    }
 }

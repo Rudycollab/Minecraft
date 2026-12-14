@@ -6,8 +6,9 @@
  *   - 方塊差異偵測：以 worldgen 重生成參考世界，逐格比對，
  *     只記錄與生成結果不同的方塊（玩家破壞／放置）
  *   - 載入：呼叫端先 WorldGen_Generate 重建地形，本函數再套(player)delta
- *   - 二進位格式：magic + version + 玩家 + 物品欄 + delta 清單
- *     （平台皆小端序，直接fwrite/fread基本型別）
+ *   - 二進位格式：magic + version + 玩家 + 物品欄（方塊 ID＋數量）
+ *     + delta 清單（平台皆小端序，直接fwrite/fread基本型別）；
+ *     v1 舊存檔（無數量欄）載入時自動移轉
  */
 #include "save.h"
 #include "worldgen.h"
@@ -107,11 +108,15 @@ bool Save_Game(const char *path,
     ok = ok && WritePrimitive(&yaw, sizeof(yaw), f);
     ok = ok && WritePrimitive(&pitch, sizeof(pitch), f);
 
-    /* 物品欄：9 格方塊 ID ＋ 選取格 */
+    /* 物品欄：9 格方塊 ID ＋ 每格數量 ＋ 選取格（v2） */
     u8 slots[INV_SLOT_COUNT];
     for (int i = 0; i < INV_SLOT_COUNT; i++)
         slots[i] = (u8)inv->slots[i];
     ok = ok && WritePrimitive(slots, sizeof(slots), f);
+    i32 counts[INV_SLOT_COUNT];
+    for (int i = 0; i < INV_SLOT_COUNT; i++)
+        counts[i] = inv->counts[i];
+    ok = ok && WritePrimitive(counts, sizeof(counts), f);
     i32 selected = inv->selected;
     ok = ok && WritePrimitive(&selected, sizeof(selected), f);
 
@@ -154,7 +159,8 @@ bool Load_Game(const char *path,
     u32 magic = 0, ver = 0;
     ok = ok && ReadPrimitive(&magic, sizeof(magic), f);
     ok = ok && ReadPrimitive(&ver, sizeof(ver), f);
-    if (!ok || magic != SAVE_MAGIC || ver != SAVE_VERSION) {
+    if (!ok || magic != SAVE_MAGIC ||
+        (ver != 1u && ver != SAVE_VERSION)) {   /* v1 舊存檔可移轉 */
         fclose(f);
         return false;
     }
@@ -174,14 +180,29 @@ bool Load_Game(const char *path,
         player->bobAmp   = 0.0f;
     }
 
-    /* 物品欄 */
+    /* 物品欄（v2：方塊 ID＋數量；v1 舊格式：僅 ID，非空格數量視為 1） */
     u8 slots[INV_SLOT_COUNT];
+    i32 counts[INV_SLOT_COUNT];
     i32 selected = 0;
-    ok = ok && ReadPrimitive(slots, sizeof(slots), f);
-    ok = ok && ReadPrimitive(&selected, sizeof(selected), f);
-    if (ok) {
+    if (ver == 1u) {
+        ok = ok && ReadPrimitive(slots, sizeof(slots), f);
+        ok = ok && ReadPrimitive(&selected, sizeof(selected), f);
         for (int i = 0; i < INV_SLOT_COUNT; i++)
-            inv->slots[i] = (BlockID)slots[i];
+            counts[i] = (slots[i] != BLOCK_AIR) ? 1 : 0;
+    } else {
+        ok = ok && ReadPrimitive(slots, sizeof(slots), f);
+        ok = ok && ReadPrimitive(counts, sizeof(counts), f);
+        ok = ok && ReadPrimitive(&selected, sizeof(selected), f);
+    }
+    if (ok) {
+        for (int i = 0; i < INV_SLOT_COUNT; i++) {
+            inv->slots[i] = (slots[i] < BLOCK_ID_COUNT)
+                          ? (BlockID)slots[i] : BLOCK_AIR;
+            inv->counts[i] = (counts[i] < 0) ? 0
+                           : (counts[i] > INV_STACK_MAX) ? INV_STACK_MAX
+                                                         : counts[i];
+            if (inv->counts[i] == 0) inv->slots[i] = BLOCK_AIR;
+        }
         inv->selected = (selected >= 0 && selected < INV_SLOT_COUNT)
                       ? selected : 0;
     }

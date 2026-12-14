@@ -20,8 +20,11 @@
 
 /* 存檔格式magic："MCSV" */
 #define SAVE_MAGIC 0x4D435356u
-/* 存檔格式版本 */
-#define SAVE_VERSION 1u
+/* 存檔格式版本：
+ * v1：物品欄僅方塊 ID（預填全部方塊的舊格式）
+ * v2：物品欄＋每格數量（收集制；載入 v1 時自動移轉，
+ *     非空格數量視為 1） */
+#define SAVE_VERSION 2u
 
 /*
  * 儲存遊戲狀態至 path。

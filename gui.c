@@ -163,8 +163,18 @@ void Gui_DrawHud(const GuiHudData *data)
     for (int i = 0; i < INV_SLOT_COUNT; i++) {
         int x = startX + i * (slotSize + gap);
         DrawRectangle(x, barY, slotSize, slotSize, (Color){ 0, 0, 0, 150 });
-        DrawRectangle(x + 6, barY + 6, slotSize - 12, slotSize - 12,
-                      Blocks_Color(data->inv->slots[i]));
+        /* 空格不繪製方塊色（物品欄初始為空，破壞後才有內容） */
+        if (data->inv->counts[i] > 0) {
+            DrawRectangle(x + 6, barY + 6, slotSize - 12, slotSize - 12,
+                          Blocks_Color(data->inv->slots[i]));
+            /* 堆疊數量（大於 1 時顯示於右下角） */
+            if (data->inv->counts[i] > 1) {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "%d", data->inv->counts[i]);
+                Gui_Text(buf, x + slotSize - 16, barY + slotSize - 18, 12,
+                         WHITE);
+            }
+        }
         Gui_Text(TextFormat("%d", i + 1), x + 3, barY + 2, 12,
                  (Color){ 220, 220, 220, 255 });
         if (i == data->inv->selected)
@@ -172,9 +182,10 @@ void Gui_DrawHud(const GuiHudData *data)
                                YELLOW);
     }
 
-    /* 目前選取方塊名稱 */
-    Gui_Text(Blocks_Name(Inv_SelectedBlock(data->inv)),
-             startX, barY - 26, 18, RAYWHITE);
+    /* 目前選取方塊名稱（空格不顯示） */
+    BlockID selId = Inv_SelectedBlock(data->inv);
+    if (selId != BLOCK_AIR && Inv_SelectedCount(data->inv) > 0)
+        Gui_Text(Blocks_Name(selId), startX, barY - 26, 18, RAYWHITE);
 
     /* ---- 狀態列 ---- */
     const int barH = 30;

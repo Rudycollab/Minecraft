@@ -87,15 +87,25 @@ bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
 
 /* ============================================================
  * 物品欄快捷列
+ *
+ * 初始為空：方塊須由破壞取得（Inv_AddBlock），
+ * 放置時消耗（Inv_ConsumeSelected），用畢的格子回到空狀態。
  * ============================================================ */
 #define INV_SLOT_COUNT 9
+#define INV_STACK_MAX  64   /* 單格堆疊上限 */
 
 typedef struct Inventory {
     BlockID slots[INV_SLOT_COUNT];
+    int counts[INV_SLOT_COUNT]; /* 每格數量（0＝空格） */
     int selected;   /* 目前選取格 0..8 */
 } Inventory;
 
 void    Inv_Init(Inventory *inv);
 BlockID Inv_SelectedBlock(const Inventory *inv);
+int     Inv_SelectedCount(const Inventory *inv);
+/* 破壞方塊時收入物品欄：同類堆疊、否則放入第一個空格；滿則丟棄 */
+void    Inv_AddBlock(Inventory *inv, BlockID id);
+/* 消耗目前選取格一個方塊；數量歸零時格子清空 */
+void    Inv_ConsumeSelected(Inventory *inv);
 
 #endif /* BLOCKS_H */

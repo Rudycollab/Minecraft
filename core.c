@@ -194,7 +194,7 @@ static void UpdateBlockInteraction(Game *game)
             if (game->mineFrac > 1.0f) game->mineFrac = 1.0f;
 
             if (game->mineProgress >= def->hardness) {
-                /* 破壞完成：移除方塊＋音效，重設進度 */
+                /* 破壞完成：移除方塊＋收入物品欄＋音效，重設進度 */
                 BlockWorld_Set(game->world,
                                game->hitBlock.x, game->hitBlock.y,
                                game->hitBlock.z, BLOCK_AIR);
@@ -202,6 +202,7 @@ static void UpdateBlockInteraction(Game *game)
                                     game->hitBlock.x, game->hitBlock.z);
                 Fluid_Notify(game->fluid, game->world,
                              game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
+                Inv_AddBlock(&game->inv, id);
                 Audio_PlayBreak(id);
                 ResetMining(game);
             }
@@ -225,6 +226,12 @@ static void UpdateBlockInteraction(Game *game)
         }
 
         if (!game->hasHit) return;
+
+        /* 選取格必須有方塊才能放置（物品欄初始為空，需先破壞收集） */
+        BlockID placeId = Inv_SelectedBlock(&game->inv);
+        if (placeId == BLOCK_AIR || Inv_SelectedCount(&game->inv) <= 0)
+            return;
+
         BlockPos target = {
             game->hitBlock.x + (int)game->hitNormal.x,
             game->hitBlock.y + (int)game->hitNormal.y,
@@ -240,13 +247,13 @@ static void UpdateBlockInteraction(Game *game)
                 == BLOCK_AIR &&
             !(target.x == camCell.x && target.y == camCell.y &&
               target.z == camCell.z)) {
-            BlockID placeId = Inv_SelectedBlock(&game->inv);
             BlockWorld_Set(game->world,
                            target.x, target.y, target.z,
                            placeId);
             Rendering_MarkDirty(game->renderer, target.x, target.z);
             Fluid_Notify(game->fluid, game->world,
                          target.x, target.y, target.z);
+            Inv_ConsumeSelected(&game->inv);   /* 放置消耗一個方塊 */
             Audio_PlayPlace(placeId);   /* 音效（feat/audio） */
         }
     }
