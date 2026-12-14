@@ -45,7 +45,7 @@ static int Gui_ExeDirectory(char *out, int capacity)
     char path[4096];
     char sep;
 #ifdef _WIN32
-    DWORD len = GetModuleFileNameA(NULL, path, (DWORD)sizeof(path));
+    unsigned long len = GetModuleFileNameA(NULL, path, (unsigned long)sizeof(path));
     if (len == 0 || len >= sizeof(path)) return 0;
     sep = '\\';
 #else
