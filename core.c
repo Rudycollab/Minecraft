@@ -18,6 +18,8 @@
  * 離開時自動儲存。
  * 音效已接入（audio.c，feat/audio）：程序化合成的方塊破壞／放置、
  * 腳步、跳躍、落地與 UI 點擊音效。
+ * 流體擴散已接入（fluids.c，fix/block-interaction）：玩家放置的水
+ * 每 10 秒、岩漿每 15 秒向外擴散一格（水最多 7 格、岩漿 3 格）。
  * 視窗可調整大小／最大化（FLAG_WINDOW_RESIZABLE），F11 切換全螢幕。
  */
 #include "core.h"
@@ -29,6 +31,7 @@
 #include "save.h"
 #include "gui.h"
 #include "audio.h"
+#include "fluids.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -43,6 +46,7 @@ typedef struct Game {
     Camera3D    camera;
     BlockWorld *world;         /* 方塊世界儲存（feat/blocks） */
     Rendering  *renderer;      /* chunk mesh 渲染（feat/rendering） */
+    Fluids     *fluids;        /* 流體擴散（fix/block-interaction） */
     Inventory   inv;           /* 物品欄快捷列（feat/blocks） */
     bool        hasHit;        /* 是否正選取到方塊 */
     BlockPos    hitBlock;      /* 選取中方塊座標 */
@@ -93,6 +97,11 @@ static void InitGame(Game *game)
         Player_Init(&game->player, 8.0f, 24.0f, 8.0f, 0.0f, -25.0f);
     }
 
+    /* 流體擴散（fix/block-interaction）：世界資料定案後掃描，
+     * 註冊玩家放置的流體為源（自然地形海水不擴散） */
+    game->fluids = Fluids_Create();
+    Fluids_ScanWorld(game->fluids, game->world);
+
     /* chunk mesh 渲染（feat/rendering）：世界資料定案後重建全部 */
     game->renderer = Rendering_Create();
     Rendering_RebuildAll(game->renderer, game->world);
@@ -118,6 +127,7 @@ static void ShutdownGame(Game *game, bool doSave)
     }
 
     Gui_UnloadFont();
+    Fluids_Destroy(game->fluids);
     Rendering_Destroy(game->renderer);
     BlockWorld_Destroy(game->world);
     Audio_Shutdown();
@@ -179,6 +189,9 @@ static void UpdateBlockInteraction(Game *game)
                            placeId);
             Rendering_MarkDirty(game->renderer, target.x, target.z);
             Audio_PlayPlace(placeId);   /* 音效（feat/audio） */
+            /* 玩家放置的流體登記為擴散源（fix/block-interaction） */
+            Fluids_RegisterSource(game->fluids,
+                                  target.x, target.y, target.z, placeId);
         }
     }
 }
@@ -216,6 +229,13 @@ static void SyncCursor(Game *game)
         if (want) DisableCursor();
         else      EnableCursor();
     }
+}
+
+/* 流體擴散變更回呼：標記對應 chunk mesh 髒汙（feat/rendering） */
+static void FluidsChanged(void *ctx, int x, int y, int z)
+{
+    (void)y;
+    Rendering_MarkDirty((Rendering *)ctx, x, z);
 }
 
 static void UpdatePlaying(Game *game, float dt)
@@ -257,6 +277,10 @@ static void UpdatePlaying(Game *game, float dt)
     UpdateSelection(game);
     UpdateBlockInteraction(game);
     UpdateInventory(game);
+
+    /* 流體擴散（fix/block-interaction）：水 10s／岩漿 15s 各一步 */
+    Fluids_Update(game->fluids, game->world, dt, FluidsChanged,
+                  game->renderer);
 
     /* ESC 暫停（feat/gui：暫停選單） */
     if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_PAUSED;
