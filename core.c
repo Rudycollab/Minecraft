@@ -19,7 +19,8 @@
  * 音效已接入（audio.c，feat/audio）：程序化合成的方塊破壞／放置、
  * 腳步、跳躍、落地與 UI 點擊音效。
  * 流體擴散已接入（fluids.c，fix/block-interaction）：玩家放置的水
- * 每 10 秒、岩漿每 15 秒向外擴散一格（水最多 7 格、岩漿 3 格）。
+ * 每 5 秒向四個水平方向各擴散一格（無距離上限）、岩漿每 7 秒
+ * （最多 3 格）；流體與非基岩固體在下方無支撐時向下墜落。
  * 視窗可調整大小／最大化（FLAG_WINDOW_RESIZABLE），F11 切換全螢幕。
  */
 #include "core.h"
@@ -32,6 +33,7 @@
 #include "gui.h"
 #include "audio.h"
 #include "fluids.h"
+#include "falling.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -47,6 +49,7 @@ typedef struct Game {
     BlockWorld *world;         /* 方塊世界儲存（feat/blocks） */
     Rendering  *renderer;      /* chunk mesh 渲染（feat/rendering） */
     Fluids     *fluids;        /* 流體擴散（fix/block-interaction） */
+    Falling    *falling;       /* 固體方塊墜落（fix/block-interaction） */
     Inventory   inv;           /* 物品欄快捷列（feat/blocks） */
     bool        hasHit;        /* 是否正選取到方塊 */
     BlockPos    hitBlock;      /* 選取中方塊座標 */
@@ -102,6 +105,10 @@ static void InitGame(Game *game)
     game->fluids = Fluids_Create();
     Fluids_ScanWorld(game->fluids, game->world);
 
+    /* 固體方塊墜落（fix/block-interaction）：事件觸發，世界生成
+     * 後不掃描（天然地形不自體崩塌） */
+    game->falling = Falling_Create();
+
     /* chunk mesh 渲染（feat/rendering）：世界資料定案後重建全部 */
     game->renderer = Rendering_Create();
     Rendering_RebuildAll(game->renderer, game->world);
@@ -127,6 +134,7 @@ static void ShutdownGame(Game *game, bool doSave)
     }
 
     Gui_UnloadFont();
+    Falling_Destroy(game->falling);
     Fluids_Destroy(game->fluids);
     Rendering_Destroy(game->renderer);
     BlockWorld_Destroy(game->world);
@@ -163,6 +171,10 @@ static void UpdateBlockInteraction(Game *game)
             Rendering_MarkDirty(game->renderer,
                                 game->hitBlock.x, game->hitBlock.z);
             Audio_PlayBreak(id);   /* 音效（feat/audio） */
+            /* 重力（fix/block-interaction）：掃描被挖格上方直列 */
+            Falling_Notice(game->falling, game->world,
+                           game->hitBlock.x, game->hitBlock.y,
+                           game->hitBlock.z, false);
         }
     }
 
@@ -192,6 +204,9 @@ static void UpdateBlockInteraction(Game *game)
             /* 玩家放置的流體登記為擴散源（fix/block-interaction） */
             Fluids_RegisterSource(game->fluids,
                                   target.x, target.y, target.z, placeId);
+            /* 重力（fix/block-interaction）：檢查放置格本身 */
+            Falling_Notice(game->falling, game->world,
+                           target.x, target.y, target.z, true);
         }
     }
 }
@@ -278,9 +293,12 @@ static void UpdatePlaying(Game *game, float dt)
     UpdateBlockInteraction(game);
     UpdateInventory(game);
 
-    /* 流體擴散（fix/block-interaction）：水 10s／岩漿 15s 各一步 */
+    /* 流體擴散（fix/block-interaction）：水 5s／岩漿 7s 各一步；
+     * 流體與固體各自計時下落 */
     Fluids_Update(game->fluids, game->world, dt, FluidsChanged,
                   game->renderer);
+    Falling_Update(game->falling, game->world, dt, FluidsChanged,
+                   game->renderer);
 
     /* ESC 暫停（feat/gui：暫停選單） */
     if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_PAUSED;
