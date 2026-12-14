@@ -31,6 +31,7 @@
 #include "audio.h"
 #include "mobs.h"
 #include "fluid.h"
+#include "falling.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -48,6 +49,7 @@ typedef struct Game {
     Inventory   inv;           /* 物品欄快捷列（feat/blocks） */
     MobSystem   mobs;          /* 動物系統（feat/mobs） */
     Fluid      *fluid;         /* 流體模擬（feat/fluid） */
+    Falling    *falling;       /* 固體方塊墜落（fix/falling-physics） */
     bool        hasHit;        /* 是否正選取到方塊 */
     BlockPos    hitBlock;      /* 選取中方塊座標 */
     Vector3     hitNormal;     /* 選取方塊被進入的面（放置往外推用） */
@@ -113,6 +115,10 @@ static void InitGame(Game *game)
      * 每次啟動重新生成 */
     Mobs_Init(&game->mobs, game->world);
 
+    /* 固體方塊墜落（fix/falling-physics）：事件觸發，世界生成後
+     * 不掃描（天然地形不會自體崩塌） */
+    game->falling = Falling_Create();
+
     /* chunk mesh 渲染（feat/rendering）：世界資料定案後重建全部 */
     game->renderer = Rendering_Create();
     Rendering_RebuildAll(game->renderer, game->world);
@@ -140,6 +146,7 @@ static void ShutdownGame(Game *game, bool doSave)
     Gui_UnloadFont();
     Rendering_Destroy(game->renderer);
     Fluid_Destroy(game->fluid);
+    Falling_Destroy(game->falling);
     BlockWorld_Destroy(game->world);
     Audio_Shutdown();
     CloseWindow();
@@ -204,6 +211,10 @@ static void UpdateBlockInteraction(Game *game)
                              game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
                 Inv_AddBlock(&game->inv, id);
                 Audio_PlayBreak(id);
+                /* 重力（fix/falling-physics）：檢查被挖格 6 相鄰格群組 */
+                Falling_Notice(game->falling, game->world,
+                               game->hitBlock.x, game->hitBlock.y,
+                               game->hitBlock.z, false);
                 ResetMining(game);
             }
         } else {
@@ -255,6 +266,9 @@ static void UpdateBlockInteraction(Game *game)
                          target.x, target.y, target.z);
             Inv_ConsumeSelected(&game->inv);   /* 放置消耗一個方塊 */
             Audio_PlayPlace(placeId);   /* 音效（feat/audio） */
+            /* 重力（fix/falling-physics）：檢查放置格本身群組 */
+            Falling_Notice(game->falling, game->world,
+                           target.x, target.y, target.z, true);
         }
     }
 }
@@ -292,6 +306,13 @@ static void SyncCursor(Game *game)
         if (want) DisableCursor();
         else      EnableCursor();
     }
+}
+
+/* 墜落格變更回呼：標記對應 chunk mesh 髒汙（feat/rendering） */
+static void FallingChanged(void *ctx, int x, int y, int z)
+{
+    (void)y;
+    Rendering_MarkDirty((Rendering *)ctx, x, z);
 }
 
 static void UpdatePlaying(Game *game, float dt)
@@ -339,6 +360,11 @@ static void UpdatePlaying(Game *game, float dt)
     UpdateSelection(game);
     UpdateBlockInteraction(game);
     UpdateInventory(game);
+
+    /* 固體方塊墜落（fix/falling-physics）：處理本幀註冊的群組，
+     * 每 0.25 秒下落 1 格 */
+    Falling_Update(game->falling, game->world, dt, FallingChanged,
+                   game->renderer);
 
     /* ESC 暫停（feat/gui：暫停選單） */
     if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_PAUSED;
