@@ -234,9 +234,8 @@ bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
         if (t > maxDist) break;
 
         u8 id = BlockWorld_Get(world, x, y, z);
-        /* 僅 solid 方塊可被選取：水／ Lava 等流體穿透
-         * （worldgen 引入流體後，避免選取／破壞水） */
-        if (id != BLOCK_AIR && Blocks_GetDef(id)->solid) {
+        /* 第一個非空氣方塊可被選取：水／Lava 等流體也可被選取／破壞 */
+        if (id != BLOCK_AIR) {
             if (hitBlock) *hitBlock = (BlockPos){ x, y, z };
             if (hitNormal) *hitNormal = normal;
             return true;
