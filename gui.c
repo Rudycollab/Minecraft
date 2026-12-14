@@ -24,7 +24,9 @@
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
-#include <windows.h>
+/* 不引入 windows.h：其 Rectangle／CloseWindow／ShowCursor／DrawTextEx
+ * 與 raylib 同名符號衝突。此處只需 GetModuleFileNameA()，直接宣告原型 */
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *, char *, unsigned long);
 #else
 #include <unistd.h>
 #endif
