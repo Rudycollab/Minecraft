@@ -2,7 +2,9 @@
  * mobs.h - 動物模組（feat/mobs）
  *
  * 職責：
- *   - 動物生成：世界生成後於地表隨機生成牛／羊／豬／雞
+ *   - 動物生成：世界生成後於地表隨機生成牛／羊／豬／雞；
+ *     數量低於 MOBS_RESPAWN_MIN 時定時於玩家附近補充生成（防滅絕）
+ *   - 繁殖：同種動物彼此接近且總數未達上限時，機率和附近生子
  *   - 漫遊 AI：定時隨機換向行走，Physics_Update 復用玩家物理
  *   - 環境叫聲：不定時播放所屬動物叫聲（僅玩家附近 audible）
  *   - 互動：右鍵餵食（叫聲＋愛心粒子）；射線選取供 core 判斷目標
@@ -25,6 +27,12 @@
 
 #define MOBS_MAX 24          /* 同時存在的動物上限 */
 #define MOBS_AUDIBLE_DIST 24.0f  /* 叫聲 audible 距離（格） */
+#define MOBS_RESPAWN_MIN     8   /* 數量低於此值時啟動定時補充生成（防滅絕） */
+#define MOBS_RESPAWN_INTERVAL 8.0f  /* 補充生成嘗試間隔（秒） */
+#define MOBS_RESPAWN_MIN_DIST 10.0f /* 補充生成點與玩家最小距離（格），避免憑空出現 */
+#define MOBS_BREED_INTERVAL 6.0f   /* 繁殖檢查間隔（秒） */
+#define MOBS_BREED_DIST     3.5f   /* 繁殖的同種配對距離上限（格） */
+#define MOBS_BREED_CHANCE   0.25f  /* 每輪每對配對的繁殖成功率 */
 
 typedef enum MobType {
     MOB_COW,
@@ -50,6 +58,8 @@ typedef struct Mob {
 typedef struct MobSystem {
     Mob mobs[MOBS_MAX];
     int count;
+    float respawnTimer;  /* 距離下次補充生成嘗試的秒數（不存檔） */
+    float breedTimer;    /* 距離下次繁殖檢查的秒數（不存檔） */
 } MobSystem;
 
 /* ============================================================
@@ -65,7 +75,9 @@ void Mobs_ApplyTraits(Mob *m);
 
 /*
  * 推進所有動物一幀：漫遊 AI＋物理＋叫聲計時。
- * playerPos 用於叫聲音量衰減（距離遠則不播放）。
+ * playerPos 用於叫聲音量衰減（距離遠則不播放），
+ * 並作為補充生成的中心（數量低於 MOBS_RESPAWN_MIN 時計時生成）。
+ * 另定時檢查繁殖：同種動物接近且總數未達 MOBS_MAX 時機率生子。
  */
 void Mobs_Update(MobSystem *sys, const BlockWorld *world,
                  float dt, Vector3 playerPos);

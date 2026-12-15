@@ -171,6 +171,10 @@ static bool InitGame(Game *game)
      * 無存檔或舊版存檔（v1/v2）時於地表隨機生成 */
     if (!mobsLoaded)
         Mobs_Init(&game->mobs, game->world);
+    /* 補充生成／繁殖計時器（存檔不含此欄位）：新世界路徑已由 Mobs_Init
+     * 設定，存檔載入路徑於此補上，確保載入後也有防滅絕補充生成與繁殖 */
+    game->mobs.respawnTimer = MOBS_RESPAWN_INTERVAL;
+    game->mobs.breedTimer = MOBS_BREED_INTERVAL;
 
     /* 固體方塊墜落（fix/falling-physics）：事件觸發，已於啟動時建立；
      * 世界生成後不掃描（天然地形不會自體崩塌） */

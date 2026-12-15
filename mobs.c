@@ -4,6 +4,10 @@
  * 實作要點：
  *   - 生成：於半徑 32 格內隨機取點，由上而下掃描地表（第一個
  *     solid 且非流體的方塊），動物置於其上一格；找不到地表則跳過。
+ *   - 補充生成：數量低於 MOBS_RESPAWN_MIN 時，每 MOBS_RESPAWN_INTERVAL
+ *     秒嘗試於玩家附近（10~24 格）生成 1 隻，防止動物被殺光後永久滅絕。
+ *   - 繁殖：同種動物彼此距離 ≤ MOBS_BREED_DIST 且總數未達 MOBS_MAX 時，
+ *     每 MOBS_BREED_INTERVAL 秒以 MOBS_BREED_CHANCE 機率於雙親附近生子。
  *   - 漫遊 AI：wanderTimer 到期時決定「行走（隨機新方向）」或
  *     「站立」，持續 2~6 秒；物理完全復用 Physics_Update。
  *   - 邊界：離生成中心超過 MOBS_ROAM_RADIUS 時強制朝中心走，
@@ -29,6 +33,7 @@
 
 #define MOBS_SPAWN_RADIUS   32.0f  /* 生成半徑（格，繞生成點 8,8） */
 #define MOBS_ROAM_RADIUS    48.0f  /* 漫遊半徑上限（超過則折返） */
+#define MOBS_RESPAWN_MAX_DIST 24.0f /* 補充生成點與玩家最大距離（格） */
 #define MOBS_WANDER_MIN     2.0f   /* 單次行走／站立最短秒數 */
 #define MOBS_WANDER_MAX     6.0f   /* 單次行走／站立最長秒數 */
 #define MOBS_SOUND_MIN      4.0f   /* 叫聲間隔下限（秒） */
@@ -122,6 +127,104 @@ static bool RayAabb(Vector3 origin, Vector3 dir,
     return true;
 }
 
+/* 於 (x, z) 的地表生成指定型別動物：驗證地表存在且頭頂兩格非 solid；
+ * 成功回傳 true（動物已入列、滿血），失敗回傳 false（呼叫端可換點重試） */
+static bool Mobs_SpawnAt(MobSystem *sys, const BlockWorld *world,
+                         int x, int z, MobType type)
+{
+    if (sys->count >= MOBS_MAX) return false;
+
+    int sy = FindSurfaceY(world, x, z);
+    /* 地表驗證：地表上兩格須非 solid（牛／羊高度 > 1.0，
+     * 需兩格空間），避免動物生成在樹葉／岩檐下方等密閉空間 */
+    if (sy >= 0) {
+        for (int dy = 1; dy <= 2; dy++) {
+            u8 above = BlockWorld_Get(world, x, sy + dy, z);
+            if (Blocks_GetDef(above)->solid) return false;
+        }
+    } else {
+        return false;
+    }
+
+    Mob *m = &sys->mobs[sys->count++];
+    m->type = type;
+    m->walking = false;
+    m->heartTimer = 0.0f;
+    m->walkPhase = 0.0f;
+    m->yaw = (float)GetRandomValue(0, 359);
+    m->wanderTimer = (float)GetRandomValue(0, 30) / 10.0f;
+    m->soundTimer = MOBS_SOUND_MIN +
+                    (float)GetRandomValue(0, 80) / 10.0f;
+
+    Physics_Init(&m->body, (float)x + 0.5f, (float)sy + 1.0f,
+                 (float)z + 0.5f);
+    Mobs_ApplyTraits(m);
+    m->health = mobTraits[m->type].maxHealth;   /* 生成即滿血 */
+    m->hurtTimer = 0.0f;
+    return true;
+}
+
+/* 嘗試於玩家附近補充生成 1 隻（定時補充生成用）：
+ * 隨機方向、距離 MOBS_RESPAWN_MIN_DIST ~ MOBS_RESPAWN_MAX_DIST，
+ * 最多嘗試 8 個位置；全部無合法地表（未載入 chunk、深水池等）
+ * 則本輪放棄，等計時器下一輪再試。BlockWorld_Get 對未載入區域
+ * 安全回傳 AIR，不會越界。 */
+static void Mobs_TryRespawn(MobSystem *sys, const BlockWorld *world,
+                            Vector3 playerPos)
+{
+    if (sys->count >= MOBS_RESPAWN_MIN) return;
+
+    const float span = MOBS_RESPAWN_MAX_DIST - MOBS_RESPAWN_MIN_DIST;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        float ang  = (float)GetRandomValue(0, 359) * 0.01745329f;
+        float dist = MOBS_RESPAWN_MIN_DIST +
+                     (float)GetRandomValue(0, (int)(span * 10.0f)) / 10.0f;
+        int x = (int)floorf(playerPos.x + sinf(ang) * dist);
+        int z = (int)floorf(playerPos.z + cosf(ang) * dist);
+        if (Mobs_SpawnAt(sys, world, x, z,
+                         (MobType)GetRandomValue(0, MOB_TYPE_COUNT - 1)))
+            return;
+    }
+}
+
+/* 繁殖檢查（定時呼叫）：同種動物彼此距離 ≤ MOBS_BREED_DIST 且總數
+ * 未達 MOBS_MAX 時，每對以 MOBS_BREED_CHANCE 機率在雙親中點附近生子；
+ * 每輪最多生 1 隻（防止數量大爆炸）。新生兒與雙親同種，雙親觸發
+ * 愛心粒子＋叫聲。全部位置皆無合法地表時本輪跳過（下輪再試）。 */
+static void Mobs_TryBreed(MobSystem *sys, const BlockWorld *world)
+{
+    if (sys->count >= MOBS_MAX || sys->count < 2) return;
+
+    const float d2max = MOBS_BREED_DIST * MOBS_BREED_DIST;
+    for (int i = 0; i < sys->count; i++) {
+        for (int j = i + 1; j < sys->count; j++) {
+            Mob *a = &sys->mobs[i];
+            Mob *b = &sys->mobs[j];
+            if (a->type != b->type) continue;
+
+            float dx = a->body.pos.x - b->body.pos.x;
+            float dz = a->body.pos.z - b->body.pos.z;
+            if (dx * dx + dz * dz > d2max) continue;
+            if ((float)GetRandomValue(0, 999) >= MOBS_BREED_CHANCE * 1000.0f)
+                continue;
+
+            /* 生子位置：雙親中點附近 ±2 格，最多嘗試 6 個位置 */
+            float mx = (a->body.pos.x + b->body.pos.x) * 0.5f;
+            float mz = (a->body.pos.z + b->body.pos.z) * 0.5f;
+            for (int attempt = 0; attempt < 6; attempt++) {
+                int x = (int)floorf(mx + (float)GetRandomValue(-20, 20) / 10.0f);
+                int z = (int)floorf(mz + (float)GetRandomValue(-20, 20) / 10.0f);
+                if (Mobs_SpawnAt(sys, world, x, z, a->type)) {
+                    a->heartTimer = MOBS_HEART_TIME;   /* 雙親愛心反饋 */
+                    b->heartTimer = MOBS_HEART_TIME;
+                    Audio_PlayAnimal(mobTraits[a->type].sound);
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /* ============================================================
  * 公開介面
  * ============================================================ */
@@ -129,43 +232,21 @@ static bool RayAabb(Vector3 origin, Vector3 dir,
 void Mobs_Init(MobSystem *sys, const BlockWorld *world)
 {
     sys->count = 0;
+    sys->respawnTimer = MOBS_RESPAWN_INTERVAL;
+    sys->breedTimer = MOBS_BREED_INTERVAL;
 
     for (int i = 0; i < MOBS_MAX; i++) {
         /* 隨機位置：生成點 (8, 8) 為中心的方形範圍內；
-         * 找不到地表（深水池等）時最多重試 12 次，確保盡量生成 */
-        int x = 0, z = 0, sy = -1;
-        for (int attempt = 0; attempt < 12 && sy < 0; attempt++) {
-            x = 8 + GetRandomValue(-(int)MOBS_SPAWN_RADIUS,
-                                    (int)MOBS_SPAWN_RADIUS);
-            z = 8 + GetRandomValue(-(int)MOBS_SPAWN_RADIUS,
-                                    (int)MOBS_SPAWN_RADIUS);
-            sy = FindSurfaceY(world, x, z);
-            /* 地表驗證：地表上兩格須非 solid（牛／羊高度 > 1.0，
-             * 需兩格空間），避免動物生成在樹葉／岩檐下方等密閉空間 */
-            if (sy >= 0) {
-                for (int dy = 1; dy <= 2; dy++) {
-                    u8 above = BlockWorld_Get(world, x, sy + dy, z);
-                    if (Blocks_GetDef(above)->solid) { sy = -1; break; }
-                }
-            }
+         * 找不到合法地表（深水池等）時最多重試 12 次，確保盡量生成 */
+        for (int attempt = 0; attempt < 12; attempt++) {
+            int x = 8 + GetRandomValue(-(int)MOBS_SPAWN_RADIUS,
+                                       (int)MOBS_SPAWN_RADIUS);
+            int z = 8 + GetRandomValue(-(int)MOBS_SPAWN_RADIUS,
+                                       (int)MOBS_SPAWN_RADIUS);
+            if (Mobs_SpawnAt(sys, world, x, z,
+                             (MobType)GetRandomValue(0, MOB_TYPE_COUNT - 1)))
+                break;
         }
-        if (sy < 0) continue;   /* 重試後仍無合法地表：跳過此隻 */
-
-        Mob *m = &sys->mobs[sys->count++];
-        m->type = (MobType)GetRandomValue(0, MOB_TYPE_COUNT - 1);
-        m->walking = false;
-        m->heartTimer = 0.0f;
-        m->walkPhase = 0.0f;
-        m->yaw = (float)GetRandomValue(0, 359);
-        m->wanderTimer = (float)GetRandomValue(0, 30) / 10.0f;
-        m->soundTimer = MOBS_SOUND_MIN +
-                        (float)GetRandomValue(0, 80) / 10.0f;
-
-        Physics_Init(&m->body, (float)x + 0.5f, (float)sy + 1.0f,
-                     (float)z + 0.5f);
-        Mobs_ApplyTraits(m);
-        m->health = mobTraits[m->type].maxHealth;   /* 生成即滿血 */
-        m->hurtTimer = 0.0f;
     }
 
     TraceLog(LOG_INFO, "動物生成：%d 隻（半徑 %.0f 內）",
@@ -246,6 +327,26 @@ void Mobs_Update(MobSystem *sys, const BlockWorld *world,
             m->heartTimer -= dt;
         if (m->hurtTimer > 0.0f)
             m->hurtTimer -= dt;
+    }
+
+    /* ---- 定時補充生成（防滅絕）：動物數低於 MOBS_RESPAWN_MIN 時，
+     * 每 MOBS_RESPAWN_INTERVAL 秒於玩家附近嘗試生成 1 隻；
+     * 數量回到門檻之上時計時器重置（確保下次低於門檻後等滿一個間隔） ---- */
+    if (sys->count < MOBS_RESPAWN_MIN) {
+        sys->respawnTimer -= dt;
+        if (sys->respawnTimer <= 0.0f) {
+            sys->respawnTimer = MOBS_RESPAWN_INTERVAL;
+            Mobs_TryRespawn(sys, world, playerPos);
+        }
+    } else {
+        sys->respawnTimer = MOBS_RESPAWN_INTERVAL;
+    }
+
+    /* ---- 定時繁殖檢查：同種動物接近且總數未達上限時機率生子 ---- */
+    sys->breedTimer -= dt;
+    if (sys->breedTimer <= 0.0f) {
+        sys->breedTimer = MOBS_BREED_INTERVAL;
+        Mobs_TryBreed(sys, world);
     }
 }
 

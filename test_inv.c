@@ -9,6 +9,7 @@
  *   5. 存檔回合（v3）：數量、選取格與動物資料完整還原
  *   6. v1 舊存檔移轉：非空格數量視為 1、無動物資料
  *   7. 吃肉加速：牛肉／豬肉可吃並計時，非肉類與空格不吃
+ *   8. 動物補充生成：低於門檻定時補充、高於門檻不生成
  */
 #include "blocks.h"
 #include "save.h"
@@ -17,6 +18,7 @@
 #include "mobs.h"
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 static int g_pass = 0, g_fail = 0;
 
@@ -394,6 +396,143 @@ static void TestEatMeat(void)
     CHECK(!Player_EatMeat(&pl, NULL), "NULL inv fails");
 }
 
+/* 測試 10：定時補充生成（防滅絕）：
+ * 數量低於 MOBS_RESPAWN_MIN 時每隔 MOBS_RESPAWN_INTERVAL 秒於玩家
+ * 附近補 1 隻；達到門檻後停止生成 */
+static void TestRespawn(void)
+{
+    printf("TestRespawn...\n");
+    BlockWorld *w = BlockWorld_Create();
+    /* 生成範圍須覆蓋玩家（8,8）周圍半徑 24 格的補充生成環：
+     * chunk -2..2 → 方塊 -32..47 */
+    WorldGen_Generate(w, -2, 2, -2, 2);
+
+    /* 找生成點附近的地表作為玩家站立位置 */
+    int sy = -1;
+    for (int y = MC_CHUNK_HEIGHT - 1; y > 0; y--) {
+        u8 id = BlockWorld_Get(w, 8, y, 8);
+        const BlockDef *def = Blocks_GetDef(id);
+        if (def->solid && !def->transparent) { sy = y; break; }
+    }
+    CHECK(sy >= 0, "surface exists at spawn point");
+    if (sy < 0) { BlockWorld_Destroy(w); return; }
+
+    /* 初始兩隻（低於門檻 MOBS_RESPAWN_MIN=8） */
+    MobSystem mobs;
+    memset(&mobs, 0, sizeof(mobs));
+    mobs.count = 2;
+    for (int i = 0; i < 2; i++) {
+        mobs.mobs[i].type = MOB_COW;
+        Physics_Init(&mobs.mobs[i].body, 5.0f + i, (float)sy + 1.0f, 5.0f);
+        Mobs_ApplyTraits(&mobs.mobs[i]);
+        mobs.mobs[i].health = 10.0f;
+    }
+    mobs.respawnTimer = MOBS_RESPAWN_INTERVAL;
+
+    Vector3 playerPos = { 8.5f, (float)sy + 1.0f, 8.5f };
+
+    /* 模擬 36 秒（720 幀 x 0.05 秒）：4 個生成窗口（t=8/16/24/32），
+     * 至少補 1 隻、至多補 4 隻（每窗口最多 1 隻） */
+    for (int i = 0; i < 720; i++)
+        Mobs_Update(&mobs, w, 0.05f, playerPos);
+    CHECK(mobs.count >= 3, "respawn adds a mob when below threshold");
+    CHECK(mobs.count <= 6, "respawn is rate-limited to one per interval");
+
+    /* 新動物應生成在玩家周圍 10~24 格（方塊取整後 ±1 容忍） */
+    bool nearPlayer = false;
+    for (int i = 2; i < mobs.count; i++) {
+        float dx = mobs.mobs[i].body.pos.x - playerPos.x;
+        float dz = mobs.mobs[i].body.pos.z - playerPos.z;
+        float d = sqrtf(dx * dx + dz * dz);
+        if (d >= 8.0f && d <= 26.0f) nearPlayer = true;
+    }
+    CHECK(nearPlayer, "respawned mobs spawn near player");
+
+    /* 補滿到門檻（8 隻）：之後模擬 40 秒不該再生成 */
+    while (mobs.count < MOBS_RESPAWN_MIN) {
+        Mob *m = &mobs.mobs[mobs.count++];
+        m->type = MOB_CHICKEN;
+        Physics_Init(&m->body, 6.0f, (float)sy + 1.0f, 6.0f);
+        Mobs_ApplyTraits(m);
+        m->health = 4.0f;
+    }
+    int before = mobs.count;
+    for (int i = 0; i < 800; i++)
+        Mobs_Update(&mobs, w, 0.05f, playerPos);
+    CHECK(mobs.count == before, "no respawn once at/above threshold");
+
+    BlockWorld_Destroy(w);
+}
+
+/* 測試 11：繁殖：同種動物彼此接近且總數未達上限時機率生子；
+ * 6 隻不同種填充動物相距遙遠（不滿足配對距離），只有牛對能繁殖，
+ * 故新生兒必為牛且總數增加 */
+static void TestBreeding(void)
+{
+    printf("TestBreeding...\n");
+    BlockWorld *w = BlockWorld_Create();
+    WorldGen_Generate(w, -2, 2, -2, 2);
+
+    /* 找牛對站立點 (5,5) 的地表 */
+    int sy = -1;
+    for (int y = MC_CHUNK_HEIGHT - 1; y > 0; y--) {
+        u8 id = BlockWorld_Get(w, 5, y, 5);
+        const BlockDef *def = Blocks_GetDef(id);
+        if (def->solid && !def->transparent) { sy = y; break; }
+    }
+    CHECK(sy >= 0, "surface exists for breeding pair");
+    if (sy < 0) { BlockWorld_Destroy(w); return; }
+
+    MobSystem mobs;
+    memset(&mobs, 0, sizeof(mobs));
+    mobs.count = 8;  /* = MOBS_RESPAWN_MIN：不觸發補充生成，只測繁殖 */
+
+    /* 牛對：彼此距離 0.5 ≤ MOBS_BREED_DIST(3.5)；
+     * wanderTimer 設超大＋walking=false → 完全靜止，避免漫遊漂離
+     * 配對距離導致檢查窗口落空 */
+    for (int i = 0; i < 2; i++) {
+        mobs.mobs[i].type = MOB_COW;
+        Physics_Init(&mobs.mobs[i].body, 5.0f + 0.5f * i,
+                     (float)sy + 1.0f, 5.0f);
+        Mobs_ApplyTraits(&mobs.mobs[i]);
+        mobs.mobs[i].health = 10.0f;
+        mobs.mobs[i].wanderTimer = 1e6f;
+    }
+    /* 6 隻填充動物：分散至遠角（相距 ≥ 28 格，遠超配對門檻），
+     * 型別互異相間且靜止，確保不會自行配對 */
+    static const int fx[] = { 30, -30, 30, -30, 35, 0 };
+    static const int fz[] = { 30, 30, -30, -30, 0, 35 };
+    for (int i = 0; i < 6; i++) {
+        mobs.mobs[2 + i].type =
+            (MobType)(1 + (i % 3));  /* 羊／豬／雞 */
+        Physics_Init(&mobs.mobs[2 + i].body,
+                     (float)fx[i] + 0.5f, 40.0f, (float)fz[i] + 0.5f);
+        Mobs_ApplyTraits(&mobs.mobs[2 + i]);
+        mobs.mobs[2 + i].health = 10.0f;
+        mobs.mobs[2 + i].wanderTimer = 1e6f;
+    }
+    mobs.respawnTimer = MOBS_RESPAWN_INTERVAL;
+    mobs.breedTimer = MOBS_BREED_INTERVAL;
+
+    Vector3 playerPos = { 8.5f, (float)sy + 1.0f, 8.5f };
+
+    /* 模擬 360 秒（7200 幀 x 0.05 秒）＝ 60 個繁殖檢查窗口，
+     * 牛對靜止且每窗口有 25% 成功率：全程失敗機率 0.75^60 ≈ 1e-8 */
+    for (int i = 0; i < 7200; i++)
+        Mobs_Update(&mobs, w, 0.05f, playerPos);
+
+    CHECK(mobs.count >= 9, "breeding adds a mob for a close same-type pair");
+    CHECK(mobs.count <= MOBS_MAX, "breeding respects MOBS_MAX");
+
+    /* 新生兒必與雙親同種（牛）：填充動物相距遙遠不可能繁殖 */
+    bool cowBorn = false;
+    for (int i = 8; i < mobs.count; i++)
+        if (mobs.mobs[i].type == MOB_COW) cowBorn = true;
+    CHECK(cowBorn, "offspring is same species as the pair");
+
+    BlockWorld_Destroy(w);
+}
+
 int main(void)
 {
     TestInitEmpty();
@@ -405,6 +544,8 @@ int main(void)
     TestPlaceableFlags();
     TestMobCombat();
     TestEatMeat();
+    TestRespawn();
+    TestBreeding();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
