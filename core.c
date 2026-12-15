@@ -57,6 +57,27 @@ typedef struct Arrow {
 } Arrow;
 
 /* ============================================================
+ * 物品掉落物（feat/drops）：破壞方塊後在原地生成小方塊掉落物，
+ * 受重力落下、著地後上下漂浮，玩家靠近時自動收入背包。
+ * ============================================================ */
+#define MAX_DROPS      64    /* 同時存在的掉落物上限 */
+#define DROP_SIZE      0.28f /* 掉落物方塊邊長 */
+#define DROP_PICKUP_R  1.6f  /* 拾取半徑（格） */
+#define DROP_DELAY     0.5f  /* 生成後可拾取前的延遲（秒） */
+#define DROP_GRAVITY   18.0f /* 重力加速度（格/秒²） */
+#define DROP_MAX_VY    10.0f /* 終端速度（防止高速穿透地板） */
+#define DROP_BOB_AMP   0.07f /* 著地後漂浮振幅 */
+#define DROP_BOB_HZ    1.8f  /* 漂浮頻率（Hz） */
+
+typedef struct Drop {
+    Vector3 pos;      /* 掉落物方塊中心位置 */
+    float   vy;       /* 垂直速度（重力） */
+    bool    grounded; /* 是否已著地（著地後改播漂浮動畫） */
+    float   age;      /* 生成後經過時間（秒） */
+    BlockID item;     /* 掉落物種類 */
+} Drop;
+
+/* ============================================================
  * 遊戲狀態（之後各子系統將嵌入此結構）
  * ============================================================ */
 typedef struct Game {
@@ -90,10 +111,87 @@ typedef struct Game {
     float       knifeCd;       /* 近戰冷卻剩餘秒數 */
     Arrow       arrows[ARROW_MAX]; /* 飛行中箭矢 */
     int         arrowCount;    /* 目前箭矢數量 */
+    Drop        drops[MAX_DROPS];  /* 物品掉落物（feat/drops） */
+    int         dropCount;     /* 目前掉落物數量 */
 
     Backpack    bp;            /* 背包（儲存所有方塊種類與數量，BlockID 索引） */
     int         bpHeld;        /* 背包畫面目前拿起的方塊 ID（-1＝未拿起） */
 } Game;
+
+/* ============================================================
+ * 物品掉落物（feat/drops）：生成與更新
+ * ============================================================ */
+
+/* 指定方塊位置生成掉落物（輕微上彈後受重力落下） */
+static void Drops_Spawn(Game *game, BlockPos pos, BlockID item)
+{
+    if (game->dropCount >= MAX_DROPS) {
+        /* 上限已達：直接收入背包（不丟棄玩家的掉落物） */
+        Backpack_Add(&game->bp, item);
+        return;
+    }
+    Drop *d = &game->drops[game->dropCount++];
+    d->pos      = (Vector3){ pos.x + 0.5f, pos.y + 0.35f, pos.z + 0.5f };
+    d->vy       = 2.2f;   /* 輕微上彈 */
+    d->grounded = false;
+    d->age      = 0.0f;
+    d->item     = item;
+}
+
+/* 指定座標的方塊是否為 solid（越界／空氣視為非 solid） */
+static bool Drops_SolidAt(const Game *game, int x, int y, int z)
+{
+    if (y < 0) return false;
+    BlockID b = BlockWorld_Get(game->world, x, y, z);
+    return b != BLOCK_AIR && Blocks_GetDef(b)->solid;
+}
+
+/* 更新掉落物：重力落下 → 著地後漂浮 → 玩家靠近時收入背包。
+ * 於 UpdatePlaying 呼叫（世界暫停時掉落物凍結）。 */
+static void UpdateDrops(Game *game, float dt)
+{
+    if (dt > 0.05f) dt = 0.05f;   /* 夾限：LAG 幀防止穿透地板 */
+
+    /* 玩家拾取參考點：身體中心 */
+    Vector3 pc = game->player.body.pos;
+    pc.y += game->player.body.height * 0.5f;
+
+    for (int i = 0; i < game->dropCount; ) {
+        Drop *d = &game->drops[i];
+        d->age += dt;
+
+        if (d->grounded) {
+            /* 著地中：支撐方塊被移除（如玩家挖掉）時重新落下 */
+            int by = (int)floorf(d->pos.y - DROP_SIZE * 0.5f - 0.001f);
+            if (!Drops_SolidAt(game, (int)floorf(d->pos.x), by,
+                               (int)floorf(d->pos.z)))
+                d->grounded = false;
+        } else {
+            /* 重力落下：方塊底部進入 solid 方塊即著地 */
+            d->vy -= DROP_GRAVITY * dt;
+            if (d->vy < -DROP_MAX_VY) d->vy = -DROP_MAX_VY;
+            d->pos.y += d->vy * dt;
+            if (d->vy < 0.0f) {
+                int by = (int)floorf(d->pos.y - DROP_SIZE * 0.5f);
+                if (Drops_SolidAt(game, (int)floorf(d->pos.x), by,
+                                  (int)floorf(d->pos.z))) {
+                    d->pos.y = (float)by + 1.0f + DROP_SIZE * 0.5f;
+                    d->vy = 0.0f;
+                    d->grounded = true;
+                }
+            }
+        }
+
+        /* 拾取：延遲後玩家靠近即收入背包並移除 */
+        if (d->age >= DROP_DELAY &&
+            Vector3Distance(d->pos, pc) <= DROP_PICKUP_R) {
+            Backpack_Add(&game->bp, d->item);
+            game->drops[i] = game->drops[--game->dropCount];
+            continue;   /* 不推進 i：重新處理自尾端換入的元素 */
+        }
+        i++;
+    }
+}
 
 /* ============================================================
  * 初始化 / 清理
@@ -138,6 +236,7 @@ static bool InitGame(Game *game)
     game->waterDist = 0.0f;
     game->knifeCd = 0.0f;
     game->arrowCount = 0;
+    game->dropCount = 0;
 
     /* 背包：初始為空（所有種類數量 0）；bpHeld＝未拿起 */
     Backpack_Init(&game->bp);
@@ -355,7 +454,7 @@ static void UpdateBlockInteraction(Game *game)
                 if (game->mineFrac > 1.0f) game->mineFrac = 1.0f;
 
                 if (game->mineProgress >= def->hardness) {
-                    /* 破壞完成：移除方塊＋收入掉落物＋音效，重設進度 */
+                    /* 破壞完成：移除方塊＋生成掉落物＋音效，重設進度 */
                     BlockWorld_Set(game->world,
                                    game->hitBlock.x, game->hitBlock.y,
                                    game->hitBlock.z, BLOCK_AIR);
@@ -363,7 +462,9 @@ static void UpdateBlockInteraction(Game *game)
                                         game->hitBlock.x, game->hitBlock.z);
                     Fluid_Notify(game->fluid, game->world,
                                  game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
-                    Backpack_Add(&game->bp, Blocks_DropFor(id));
+                    /* 物品掉落物（feat/drops）：不直接入背包，
+                     * 生成漂浮掉落物供玩家靠近拾取 */
+                    Drops_Spawn(game, game->hitBlock, Blocks_DropFor(id));
                     Audio_PlayBreak(id);
                     /* 重力（fix/falling-physics）：檢查被挖格 6 相鄰格群組 */
                     Falling_Notice(game->falling, game->world,
@@ -634,6 +735,9 @@ static void UpdatePlaying(Game *game, float dt)
     /* 箭矢（feat/tools）：飛行與命中判定 */
     UpdateArrows(game, dt);
 
+    /* 物品掉落物（feat/drops）：重力落下＋漂浮＋靠近拾取 */
+    UpdateDrops(game, dt);
+
     UpdateSelection(game);
     UpdateBlockInteraction(game);
     UpdateInventory(game);
@@ -649,6 +753,13 @@ static void UpdatePlaying(Game *game, float dt)
     if (game->state == STATE_PLAYING && IsKeyPressed(KEY_B)) {
         game->state = STATE_BACKPACK;
         game->bpHeld = -1;
+    }
+
+    /* C 開啟合成介面（feat/craft：隨手合成，不需放置合成台；
+     * 合成台配方 4 木頭→1 合成台只能在此介面取得，解決先有雞還是
+     * 先有蛋的問題） */
+    if (game->state == STATE_PLAYING && IsKeyPressed(KEY_C)) {
+        game->state = STATE_CRAFTING;
     }
 }
 
@@ -673,8 +784,9 @@ static void UpdateGame(Game *game, float dt)
             }
             break;
         case STATE_CRAFTING:
-            /* ESC 關閉合成介面（feat/craft） */
-            if (IsKeyPressed(KEY_ESCAPE)) EnterPlaying(game);
+            /* C 或 ESC 關閉合成介面（feat/craft） */
+            if (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_ESCAPE))
+                EnterPlaying(game);
             break;
         case STATE_FURNACE:
             /* ESC 關閉熔爐介面（feat/craft） */
@@ -791,6 +903,25 @@ static void DrawMiningCracks(const Game *game)
  * 繪製：狀態機分派
  * ============================================================ */
 
+/* 掉落物繪製：小方塊（著地後以 sin 波上下漂浮） */
+static void DrawDrops(const Game *game)
+{
+    for (int i = 0; i < game->dropCount; i++) {
+        const Drop *d = &game->drops[i];
+        Color c = Blocks_Color(d->item);
+
+        /* 漂浮偏移：著地後以 sin 波上下浮動 */
+        float bob = 0.0f;
+        if (d->grounded)
+            bob = DROP_BOB_AMP * sinf(d->age * DROP_BOB_HZ * 2.0f * PI);
+
+        Vector3 pos = d->pos;
+        pos.y += bob;
+
+        DrawCube(pos, DROP_SIZE, DROP_SIZE, DROP_SIZE, c);
+    }
+}
+
 static void DrawPlaying(const Game *game)
 {
     /* 重建髒 chunk（方塊變動後）再繪製 */
@@ -802,6 +933,9 @@ static void DrawPlaying(const Game *game)
 
         /* 動物（feat/mobs）：身體＋頭部＋愛心粒子 */
         Mobs_Draw(&game->mobs);
+
+        /* 物品掉落物（feat/drops）：漂浮小方塊 */
+        DrawDrops(game);
 
         /* 箭矢（feat/tools）：短線段表示飛行中的箭 */
         for (int i = 0; i < game->arrowCount; i++) {

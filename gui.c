@@ -326,9 +326,10 @@ GuiMenuResult Gui_DrawMainMenu(void)
         "WASD 移動    Shift 疾跑    Space 跳躍",
         "滑鼠 視角    左鍵 破壞    右鍵 放置",
         "1-9 / 滾輪 選方塊    Alt 按住 暫停視角    ESC 暫停",
+        "B 背包    C craft",
         "F11 全螢幕    視窗可自由縮放",
     };
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         Gui_TextCenter(help[i], sw / 2, sh / 2 + 90 + i * 28, 16,
                        (Color){ 220, 220, 220, 255 });
 
@@ -515,14 +516,14 @@ static void DrawItemIcon(BlockID id, int count, int x, int y, int size)
     }
 }
 
-/* 工作站背景覆蓋層：半透明黑＋標題＋ESC 提示 */
-static void DrawStationOverlay(const char *title)
+/* 工作站背景覆蓋層：半透明黑＋標題＋關閉提示 */
+static void DrawStationOverlay(const char *title, const char *hint)
 {
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();
     DrawRectangle(0, 0, sw, sh, (Color){ 0, 0, 0, 170 });
     Gui_TextCenter(title, sw / 2, 40, 40, RAYWHITE);
-    Gui_TextCenter("ESC 離開", sw / 2, sh - 40, 16,
+    Gui_TextCenter(hint, sw / 2, sh - 40, 16,
                    (Color){ 200, 200, 200, 255 });
 }
 
@@ -530,7 +531,7 @@ int Gui_DrawCrafting(const Backpack *bp)
 {
     const int sw = GetScreenWidth();
 
-    DrawStationOverlay("Craft");
+    DrawStationOverlay("Craft", "C 或 ESC 離開");
 
     /* 配方列版面：2 欄 x 5 列，每列含輸入圖示與產物圖示 */
     const int iconSize = 40;
@@ -604,7 +605,7 @@ int Gui_DrawFurnace(const Backpack *bp)
 {
     const int sw = GetScreenWidth();
 
-    DrawStationOverlay("Fire");
+    DrawStationOverlay("Fire", "ESC 離開");
 
     /* 燒煉列版面：4 列，每列輸入圖示→產物圖示 */
     const int iconSize = 40;
