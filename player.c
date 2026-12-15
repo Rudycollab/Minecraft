@@ -51,6 +51,7 @@ void Player_Init(Player *p, float x, float y, float z, float yaw, float pitch)
     p->pitch    = pitch;
     p->bobPhase = 0.0f;
     p->bobAmp   = 0.0f;
+    p->speedTimer = 0.0f;
 }
 
 void Player_Update(Player *p, const BlockWorld *world, float dt)
@@ -65,8 +66,15 @@ void Player_Update(Player *p, const BlockWorld *world, float dt)
 
     if (!alt && !altReleased) {
         Vector2 mouse = GetMouseDelta();
-        p->yaw   -= mouse.x * PLAYER_SENSITIVITY;
-        p->pitch -= mouse.y * PLAYER_SENSITIVITY;
+        /* 游標 warp 尖峰防護：平台鎖定／解鎖游標或視窗管理器置中時，
+         * 會產生兩軸同時 ≥ 半個螢幕尺寸的一次性巨大 delta（游標從角落
+         * warp 到中心）。此類尖峰直接丟棄，避免視角瞬間甩向地面。 */
+        float hw = GetScreenWidth()  * 0.5f;
+        float hh = GetScreenHeight() * 0.5f;
+        if (fabsf(mouse.x) < hw - 1.0f || fabsf(mouse.y) < hh - 1.0f) {
+            p->yaw   -= mouse.x * PLAYER_SENSITIVITY;
+            p->pitch -= mouse.y * PLAYER_SENSITIVITY;
+        }
         if (p->pitch >  PLAYER_MAX_PITCH) p->pitch =  PLAYER_MAX_PITCH;
         if (p->pitch < -PLAYER_MAX_PITCH) p->pitch = -PLAYER_MAX_PITCH;
     }
@@ -82,9 +90,14 @@ void Player_Update(Player *p, const BlockWorld *world, float dt)
     if (IsKeyDown(KEY_D)) wish = Vector3Add(wish, right);
     if (IsKeyDown(KEY_A)) wish = Vector3Subtract(wish, right);
 
-    /* ---- 物理：Shift 疾跑、Space 跳躍 ---- */
+    /* ---- 物理：Shift 疾跑、Space 跳躍；吃肉加成期間速度套倍率 ---- */
     float speed = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT))
                 ? MC_SPRINT_SPEED : MC_WALK_SPEED;
+    if (p->speedTimer > 0.0f) {
+        p->speedTimer -= dt;
+        if (p->speedTimer < 0.0f) p->speedTimer = 0.0f;
+        speed *= MC_EAT_BOOST_MULT;
+    }
     Physics_Update(&p->body, world, dt, wish,
                    IsKeyDown(KEY_SPACE), speed);
 
@@ -106,6 +119,19 @@ Vector3 Player_Dir(const Player *p)
         .y = sinf(p->pitch * DEG2RAD),
         .z = cosf(p->pitch * DEG2RAD) * cosf(p->yaw * DEG2RAD),
     };
+}
+
+bool Player_EatMeat(Player *p, Inventory *inv)
+{
+    if (!p || !inv) return false;
+
+    BlockID sel = Inv_SelectedBlock(inv);
+    if (sel != BLOCK_BEEF && sel != BLOCK_PORK) return false;
+    if (Inv_SelectedCount(inv) <= 0) return false;
+
+    Inv_ConsumeSelected(inv);
+    p->speedTimer = MC_EAT_BOOST_TIME;   /* 重吃重新計時（不疊加） */
+    return true;
 }
 
 Vector3 Player_CamPos(const Player *p)

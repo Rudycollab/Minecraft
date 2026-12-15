@@ -7,6 +7,7 @@
  *   3. 退水級聯（移除源頭後水消失）
  *   4. 無無限淹水（無補給規則）
  *   5. 世界邊界限制
+ *   6. NULL 參數與越界座標不崩潰
  */
 #include "fluid.h"
 #include "blocks.h"
@@ -143,8 +144,36 @@ static void TestWorldBounds(void)
 
     /* 水不應超出世界邊界（x = 64 是第一個未生成 chunk 的邊界） */
     /* FLUID_MAX_BLOCK = (4+1)*16 - 1 = 79，所以 64..79 是允許的 */
-    /* 但 80 以上不應該有水 */
+    /* 但 80 以上不應該有水（真正的邊界外檢查） */
     CHECK(BlockWorld_Get(w, bx + 1, 10, 0) == BLOCK_WATER, "spreads within bounds");
+    CHECK(BlockWorld_Get(w, 80, 10, 0) == BLOCK_AIR, "no water beyond FLUID_MAX_BLOCK");
+    CHECK(BlockWorld_Get(w, -65, 10, 0) == BLOCK_AIR, "no water beyond FLUID_MIN_BLOCK");
+
+    Fluid_Destroy(f);
+    BlockWorld_Destroy(w);
+}
+
+/* 測試 6：NULL 參數與越界座標不導致崩潰 */
+static void TestNullSafety(void)
+{
+    printf("TestNullSafety...\n");
+    BlockWorld *w = BlockWorld_Create();
+    Fluid *f = Fluid_Create();
+
+    /* NULL 指標不崩潰、無副作用 */
+    Fluid_Notify(NULL, w, 0, 10, 0);
+    Fluid_Notify(f, NULL, 0, 10, 0);
+    Fluid_Update(NULL, w, NULL);
+    Fluid_Update(f, NULL, NULL);
+
+    /* y 超出 chunk 高度不崩潰（水源放 y = MC_CHUNK_HEIGHT 上方） */
+    Fluid_Notify(f, w, 0, MC_CHUNK_HEIGHT, 0);
+    Fluid_Notify(f, w, 0, -1, 0);
+
+    /* 無任何水的工作清單：Update 應安全返回 */
+    Fluid_Update(f, w, NULL);
+
+    CHECK(1, "NULL/out-of-range inputs survived");
 
     Fluid_Destroy(f);
     BlockWorld_Destroy(w);
@@ -159,6 +188,7 @@ int main(void)
     TestRecede();
     TestNoInfiniteFlood();
     TestWorldBounds();
+    TestNullSafety();
 
     printf("\n=== Results: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail > 0 ? 1 : 0;

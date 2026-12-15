@@ -42,12 +42,13 @@
 /* 渲染 */
 #define MC_FOG_START      40.0f   /* 迷霧起始距離 */
 #define MC_FOG_END        120.0f  /* 迷霧結束距離 */
-#define MC_RENDER_DIST    8       /* 渲染距離（chunk 數） */
 
 /* 玩家 */
 #define MC_PLAYER_HEIGHT  1.8f
 #define MC_PLAYER_WIDTH   0.6f
 #define MC_REACH_DIST     5.0f    /* 方塊互動距離 */
+#define MC_EAT_BOOST_TIME 12.0f   /* 吃肉後跑速加成持續時間（秒；暫時性、不存檔） */
+#define MC_EAT_BOOST_MULT 1.5f    /* 加成期間跑速倍率（疊加於行走／疾跑速度上） */
 
 /* ============================================================
  * 基礎型別

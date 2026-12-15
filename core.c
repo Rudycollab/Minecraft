@@ -93,7 +93,7 @@ typedef struct Game {
 /* ============================================================
  * 初始化 / 清理
  * ============================================================ */
-static void InitGame(Game *game)
+static bool InitGame(Game *game)
 {
     /* raylib 的 GLFW 後端預設 GLFW_RESIZABLE=FALSE，
      * 視窗無法拖曳調整大小或最大化；
@@ -119,6 +119,12 @@ static void InitGame(Game *game)
     game->mineProgress = 0.0f;
     game->mineFrac = 0.0f;
     game->mineBlock = (BlockPos){ 0, 0, 0 };
+    /* 選取狀態初始為「未命中」（feat/core）：避免首次 UpdateSelection 前
+     * 繪製／互動讀到未初始化記憶體 */
+    game->hasHit = false;
+    game->hitBlock = (BlockPos){ 0, 0, 0 };
+    game->hitNormal = (Vector3){ 0.0f, 1.0f, 0.0f };
+    game->hitDist = 0.0f;
     game->tool = TOOL_NONE;
     game->mobTarget = -1;
     game->mobDist = 0.0f;
@@ -130,6 +136,19 @@ static void InitGame(Game *game)
 
     game->world = BlockWorld_Create();
     game->fluid = Fluid_Create();
+    game->falling = Falling_Create();
+    game->renderer = Rendering_Create();
+    /* 啟動配置守護：任一子系統建立失敗（記憶體不足）即回收已建立者並報錯，
+     * 避免後續以 NULL 指標執行 */
+    if (!game->world || !game->fluid || !game->falling || !game->renderer) {
+        TraceLog(LOG_ERROR, "InitGame：記憶體不足，無法初始化");
+        Rendering_Destroy(game->renderer);
+        Falling_Destroy(game->falling);
+        Fluid_Destroy(game->fluid);
+        BlockWorld_Destroy(game->world);
+        return false;
+    }
+
     /* 地形生成（feat/world-gen）：初始載入 9x9 chunk（半徑 MC_WORLD_RADIUS） */
     WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
                       -MC_WORLD_RADIUS, MC_WORLD_RADIUS);
@@ -153,12 +172,10 @@ static void InitGame(Game *game)
     if (!mobsLoaded)
         Mobs_Init(&game->mobs, game->world);
 
-    /* 固體方塊墜落（fix/falling-physics）：事件觸發，世界生成後
-     * 不掃描（天然地形不會自體崩塌） */
-    game->falling = Falling_Create();
+    /* 固體方塊墜落（fix/falling-physics）：事件觸發，已於啟動時建立；
+     * 世界生成後不掃描（天然地形不會自體崩塌） */
 
     /* chunk mesh 渲染（feat/rendering）：世界資料定案後重建全部 */
-    game->renderer = Rendering_Create();
     Rendering_RebuildAll(game->renderer, game->world);
 
     game->camera = (Camera3D){
@@ -168,6 +185,7 @@ static void InitGame(Game *game)
         .fovy     = 70.0f,
         .projection = CAMERA_PERSPECTIVE,
     };
+    return true;
 }
 
 static void ShutdownGame(Game *game, bool doSave)
@@ -262,6 +280,21 @@ static void ResetMining(Game *game)
     game->mining = false;
     game->mineProgress = 0.0f;
     game->mineFrac = 0.0f;
+}
+
+/* 目標方塊是否與玩家 AABB 重疊：防止把方塊放進自己身體裡。
+ * 玩家 AABB 以腳底中心為基準（halfWidth 水平半徑、height 高度），
+ * 目標方塊為 target 起算的單位立方。用 eps 避免貼合邊界誤判。 */
+static bool BlockOverlapsPlayer(const Player *player, BlockPos target)
+{
+    const PhysicsBody *b = &player->body;
+    const float eps = 1e-4f;
+    float px0 = b->pos.x - b->halfWidth, px1 = b->pos.x + b->halfWidth;
+    float py0 = b->pos.y,                py1 = b->pos.y + b->height;
+    float pz0 = b->pos.z - b->halfWidth, pz1 = b->pos.z + b->halfWidth;
+    return px0 < (float)target.x + 1.0f - eps && px1 > (float)target.x + eps &&
+           py0 < (float)target.y + 1.0f - eps && py1 > (float)target.y + eps &&
+           pz0 < (float)target.z + 1.0f - eps && pz1 > (float)target.z + eps;
 }
 
 /* 左鍵持續破壞（鎬）、近戰（刀）、發射箭矢（弓）；
@@ -376,13 +409,20 @@ static void UpdateBlockInteraction(Game *game)
             return;
         }
 
+        /* 吃肉：手持牛肉／豬肉右鍵消耗一個並獲得跑速加成
+         *（不需對準方塊；優先於放置、低於餵食） */
+        if (Player_EatMeat(&game->player, &game->inv)) {
+            Audio_PlayEat();
+            return;
+        }
+
         if (!game->hasHit) return;
 
         /* 選取格必須有方塊才能放置（物品欄初始為空，需先破壞收集） */
         BlockID placeId = Inv_SelectedBlock(&game->inv);
         if (placeId == BLOCK_AIR || Inv_SelectedCount(&game->inv) <= 0)
             return;
-        /* 非放置性物品（肉／羽毛等掉落物、水）不能放置 */
+        /* 非放置性物品（肉／羽毛等掉落物）不能放置；水可放置為源頭，由流體模擬接管流動 */
         if (!Blocks_GetDef(placeId)->placeable)
             return;
 
@@ -391,16 +431,10 @@ static void UpdateBlockInteraction(Game *game)
             game->hitBlock.y + (int)game->hitNormal.y,
             game->hitBlock.z + (int)game->hitNormal.z,
         };
-        /* 不能放進自己所在的格 */
-        BlockPos camCell = {
-            (int)floorf(game->camera.position.x),
-            (int)floorf(game->camera.position.y),
-            (int)floorf(game->camera.position.z),
-        };
+        /* 不能放進自己身體所佔的格（完整 AABB 重疊檢查） */
         if (BlockWorld_Get(game->world, target.x, target.y, target.z)
                 == BLOCK_AIR &&
-            !(target.x == camCell.x && target.y == camCell.y &&
-              target.z == camCell.z)) {
+            !BlockOverlapsPlayer(&game->player, target)) {
             BlockWorld_Set(game->world,
                            target.x, target.y, target.z,
                            placeId);
@@ -435,29 +469,42 @@ static void UpdateInventory(Game *game)
 /* 箭矢更新（feat/tools）：直線飛行、命中動物／固體方塊或生命耗盡消滅 */
 static void UpdateArrows(Game *game, float dt)
 {
+    /* dt 夾限：卡頓幀的巨大 dt 會讓箭矢一幀飛出超長距離、判定錯亂 */
+    if (dt > 0.05f) dt = 0.05f;
+    if (dt < 0.0f)  dt = 0.0f;
+
     for (int i = game->arrowCount - 1; i >= 0; i--) {
         Arrow *a = &game->arrows[i];
         Vector3 oldPos = a->pos;                 /* 移動前位置（命中判定用） */
         a->pos = Vector3Add(a->pos, Vector3Scale(a->vel, dt));
         a->life -= dt;
 
-        /* 命中動物？（自舊位置沿本幀飛行段射線，避免高速穿透） */
-        Vector3 dir = Vector3Normalize(a->vel);
-        float travel = Vector3Length(a->vel) * dt;
-        int hit = Mobs_Raycast(&game->mobs, oldPos, dir, travel + 0.1f, NULL);
-        if (hit >= 0) {
-            Mobs_HitByArrow(&game->mobs, hit, ARROW_DMG, &game->inv);
-            a->life = 0.0f;
+        /* 本幀飛行段：自舊位置沿速度方向的完整射線。
+         * 只檢查終點會造成高速箭矢「穿牆」（終點落在牆後方），
+         * 故用 Blocks_Raycast 掃過整個飛行段。 */
+        Vector3 dir  = Vector3Normalize(a->vel);
+        float  travel = Vector3Length(a->vel) * dt;
+        bool   blockHit = false;
+        float  blockT   = 1e30f;
+        if (Blocks_Raycast(game->world, oldPos, dir, travel + 0.1f,
+                           NULL, NULL, &blockT))
+            blockHit = true;
+
+        /* 命中動物？（自舊位置沿本幀飛行段射線，避免高速穿透；
+         * 且動物必須比牆面更近才算命中——防止隔牆射擊） */
+        if (a->life > 0.0f) {
+            float mobT = 0.0f;
+            int mob = Mobs_Raycast(&game->mobs, oldPos, dir,
+                                   travel + 0.1f, &mobT);
+            if (mob >= 0 && (!blockHit || mobT < blockT)) {
+                Mobs_HitByArrow(&game->mobs, mob, ARROW_DMG, &game->inv);
+                a->life = 0.0f;
+            }
         }
 
-        /* 命中固體方塊？ */
-        if (a->life > 0.0f) {
-            int bx = (int)floorf(a->pos.x);
-            int by = (int)floorf(a->pos.y);
-            int bz = (int)floorf(a->pos.z);
-            if (Blocks_GetDef(BlockWorld_Get(game->world, bx, by, bz))->solid)
-                a->life = 0.0f;
-        }
+        /* 命中固體方塊（動物未先命中）：箭矢釘在牆上消滅 */
+        if (a->life > 0.0f && blockHit)
+            a->life = 0.0f;
 
         /* 消滅：與最後一支交換移除（倒遍歷安全） */
         if (a->life <= 0.0f) {
@@ -483,14 +530,20 @@ static void SyncCursor(Game *game)
         game->cursorCaptured = want;
         if (want) DisableCursor();
         else      EnableCursor();
+        /* 游標鎖定／解鎖時平台會 warp 游標位置，下一次 GetMouseDelta()
+         * 會回報巨大的跳動量，導致視角瞬間轉向（看似「只能看到地面」）。
+         * 立即 consume 掉此一次性 delta。 */
+        GetMouseDelta();
     }
 }
 
-/* 墜落格變更回呼：標記對應 chunk mesh 髒汙（feat/rendering） */
+/* 墜落格變更回呼：標記對應 chunk mesh 髒汙＋喚醒附近流體。
+ * ctx 為 Game（需同時取 renderer 與 fluid）。 */
 static void FallingChanged(void *ctx, int x, int y, int z)
 {
-    (void)y;
-    Rendering_MarkDirty((Rendering *)ctx, x, z);
+    Game *g = (Game *)ctx;
+    Rendering_MarkDirty(g->renderer, x, z);
+    Fluid_Notify(g->fluid, g->world, x, y, z);
 }
 
 static void UpdatePlaying(Game *game, float dt)
@@ -543,9 +596,8 @@ static void UpdatePlaying(Game *game, float dt)
     UpdateInventory(game);
 
     /* 固體方塊墜落（fix/falling-physics）：處理本幀註冊的群組，
-     * 每 0.25 秒下落 1 格 */
-    Falling_Update(game->falling, game->world, dt, FallingChanged,
-                   game->renderer);
+     * 每 0.25 秒下落 1 格；ctx 傳 game 供回呼標記渲染＋喚醒流體 */
+    Falling_Update(game->falling, game->world, dt, FallingChanged, game);
 
     /* ESC 暫停（feat/gui：暫停選單） */
     if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_PAUSED;
@@ -774,7 +826,11 @@ static void DrawGame(Game *game)
 void Core_Run(void)
 {
     Game game;
-    InitGame(&game);
+    if (!InitGame(&game)) {
+        /* 初始化失敗（記憶體不足）：視窗已建立但子系統不全，關閉視窗後退出 */
+        CloseWindow();
+        return;
+    }
 
     while (!WindowShouldClose() && game.state != STATE_QUIT) {
         float dt = GetFrameTime();

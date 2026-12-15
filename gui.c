@@ -205,11 +205,18 @@ void Gui_DrawHud(const GuiHudData *data)
     const int sh = GetScreenHeight();
 
     /* ---- 快捷列 ---- */
-    const int slotSize = 44;
-    const int gap      = 4;
-    const int totalW   = INV_SLOT_COUNT * slotSize + (INV_SLOT_COUNT - 1) * gap;
-    const int startX   = (sw - totalW) / 2;
-    const int barY     = sh - slotSize - 14;
+    int slotSize = 44;
+    const int gap  = 4;
+    int totalW = INV_SLOT_COUNT * slotSize + (INV_SLOT_COUNT - 1) * gap;
+    /* 寬度夾限：視窗過窄時等比例縮小槽寬，讓快捷列完整留在螢幕內
+     * （最小 12px；否則 startX 為負、左側槽與選取框會繪製到螢幕外） */
+    if (totalW > sw - 16) {
+        slotSize = (sw - 16 - (INV_SLOT_COUNT - 1) * gap) / INV_SLOT_COUNT;
+        if (slotSize < 12) slotSize = 12;
+        totalW = INV_SLOT_COUNT * slotSize + (INV_SLOT_COUNT - 1) * gap;
+    }
+    const int startX = (sw - totalW) / 2;
+    const int barY   = sh - slotSize - 14;
 
     for (int i = 0; i < INV_SLOT_COUNT; i++) {
         int x = startX + i * (slotSize + gap);
@@ -246,6 +253,15 @@ void Gui_DrawHud(const GuiHudData *data)
                         MC_VERSION, data->fps,
                         p->body.pos.x, p->body.pos.y, p->body.pos.z),
              8, (barH - 16) / 2, 16, RAYWHITE);
+
+    /* 吃肉跑速加成剩餘秒數（僅加成期間顯示；ASCII 文字避免字型缺字） */
+    if (p->speedTimer > 0.0f) {
+        char boost[24];
+        snprintf(boost, sizeof(boost), "BOOST %.0fs", p->speedTimer);
+        int bw = Gui_TextWidth(boost, 16);
+        Gui_Text(boost, sw - bw - 8, (barH - 16) / 2, 16,
+                 (Color){ 255, 210, 120, 255 });
+    }
 
     /* ---- 十字準星 ---- */
     DrawLine(sw / 2 - 8, sh / 2, sw / 2 + 8, sh / 2, WHITE);

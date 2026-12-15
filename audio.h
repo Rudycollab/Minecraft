@@ -68,4 +68,7 @@ void Audio_PlayLand(float impactSpeed);
 /* UI 點擊（選單按鈕） */
 void Audio_PlayUiClick(void);
 
+/* 吃肉（右鍵消耗牛肉／豬肉） */
+void Audio_PlayEat(void);
+
 #endif /* AUDIO_H */

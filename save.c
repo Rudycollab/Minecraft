@@ -14,7 +14,15 @@
 #include "worldgen.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <math.h>
 #include <limits.h>
+
+/* 載入驗證上限：防止損壞／惡意存檔造成資源耗盡 */
+#define SAVE_MAX_DELTAS   (1u << 23)   /* 差異筆數上限（800 萬，遠超合法存檔） */
+#define SAVE_MAX_COORD    ((MC_WORLD_RADIUS + 2) * MC_CHUNK_SIZE)  /* 座標合法範圍 */
+#define SAVE_MAX_PITCH    89.0f        /* 俯仰角上限（度，與 player.c 一致） */
+#define SAVE_MAX_TIMER    60.0f        /* 計時器欄位防呆上限（秒） */
 
 /* ============================================================
  * 存檔
@@ -87,8 +95,15 @@ bool Save_Game(const char *path,
 
     BlockWorld_Destroy(ref);
 
-    /* 寫入檔案 */
-    FILE *f = fopen(path, "wb");
+    /* 寫入檔案：先寫暫檔，成功後原子換入目標路徑。
+     * 寫入中途失敗（Disk 滿／損壞）時舊存檔保持完整，不會被截斷。 */
+    char tmpPath[512];
+    int n = snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path);
+    if (n < 0 || (size_t)n >= sizeof(tmpPath)) {
+        free(deltas);
+        return false;
+    }
+    FILE *f = fopen(tmpPath, "wb");
     if (!f) { free(deltas); return false; }
 
     bool ok = true;
@@ -160,8 +175,20 @@ bool Save_Game(const char *path,
     }
 
     free(deltas);
-    fclose(f);
-    return ok;
+
+    /* 寫入過程有失敗或 fclose 回傳非 0（緩衝區未完整寫出，含 Disk 滿）
+     * → 移除暫檔，舊存檔保持完整 */
+    if (!ok || fclose(f) != 0) {
+        remove(tmpPath);
+        return false;
+    }
+    /* 原子置換：成功時舊存檔被完整新存檔取代；
+     * rename 失敗（跨磁碟／權限）時移除暫檔、保留舊存檔 */
+    if (rename(tmpPath, path) != 0) {
+        remove(tmpPath);
+        return false;
+    }
+    return true;
 }
 
 /* ============================================================
@@ -198,7 +225,7 @@ bool Load_Game(const char *path,
         return false;
     }
 
-    /* 玩家 */
+    /* 玩家：數值須為有限值（防損壞存檔的 NaN/Inf），俯仰角夾到合法範圍 */
     float px, py, pz, yaw, pitch;
     ok = ok && ReadPrimitive(&px, sizeof(px), f);
     ok = ok && ReadPrimitive(&py, sizeof(py), f);
@@ -206,6 +233,13 @@ bool Load_Game(const char *path,
     ok = ok && ReadPrimitive(&yaw, sizeof(yaw), f);
     ok = ok && ReadPrimitive(&pitch, sizeof(pitch), f);
     if (ok) {
+        if (!isfinite(px) || !isfinite(py) || !isfinite(pz) ||
+            !isfinite(yaw) || !isfinite(pitch)) {
+            fclose(f);
+            return false;
+        }
+        if (pitch > SAVE_MAX_PITCH)  pitch = SAVE_MAX_PITCH;
+        if (pitch < -SAVE_MAX_PITCH) pitch = -SAVE_MAX_PITCH;
         Physics_Init(&player->body, px, py, pz);
         player->yaw   = yaw;
         player->pitch = pitch;
@@ -240,9 +274,11 @@ bool Load_Game(const char *path,
                       ? selected : 0;
     }
 
-    /* 方塊差異 */
+    /* 方塊差異：筆數上限＋座標／高度／ID 驗證，
+     * 防止損壞存檔觸發無限迴圈或範圍外的 BlockWorld_Set */
     u32 dc = 0;
     ok = ok && ReadPrimitive(&dc, sizeof(dc), f);
+    if (ok && dc > SAVE_MAX_DELTAS) ok = false;
     for (u32 i = 0; i < dc && ok; i++) {
         i32 x, y, z;
         u8 id;
@@ -250,8 +286,15 @@ bool Load_Game(const char *path,
         ok = ok && ReadPrimitive(&y, sizeof(y), f);
         ok = ok && ReadPrimitive(&z, sizeof(z), f);
         ok = ok && ReadPrimitive(&id, sizeof(id), f);
-        if (ok && id < BLOCK_ID_COUNT)
-            BlockWorld_Set(world, x, y, z, (BlockID)id);
+        if (!ok) break;
+        if (id >= BLOCK_ID_COUNT ||
+            x < -SAVE_MAX_COORD || x > SAVE_MAX_COORD ||
+            z < -SAVE_MAX_COORD || z > SAVE_MAX_COORD ||
+            y < 0 || y >= MC_CHUNK_HEIGHT) {
+            ok = false;   /* 損壞的差異資料：整個載入失敗 */
+            break;
+        }
+        BlockWorld_Set(world, x, y, z, (BlockID)id);
     }
 
     /* 動物（v3）：v1/v2 舊存檔無此區段（mobsLoaded 保持 false，
@@ -274,6 +317,27 @@ bool Load_Game(const char *path,
                 ok = ok && ReadPrimitive(&walkPhase,  sizeof(walkPhase),  f);
                 ok = ok && ReadPrimitive(&wanderTimer,sizeof(wanderTimer),f);
                 ok = ok && ReadPrimitive(&soundTimer, sizeof(soundTimer), f);
+                if (ok) {
+                    /* 數值驗證：非有限值或超範圍的欄位視為存檔損壞 */
+                    if (!isfinite(x) || !isfinite(y) || !isfinite(z) ||
+                        !isfinite(yaw) || !isfinite(health) ||
+                        !isfinite(walkPhase) || !isfinite(wanderTimer) ||
+                        !isfinite(soundTimer) ||
+                        x < -SAVE_MAX_COORD || x > SAVE_MAX_COORD ||
+                        z < -SAVE_MAX_COORD || z > SAVE_MAX_COORD ||
+                        y < -1000.0f || y > 10000.0f) {
+                        ok = false;
+                        break;
+                    }
+                    /* 防呆夾限：生命與計時器收斂到合理範圍 */
+                    if (health < 0.0f) health = 0.0f;
+                    if (health > 100.0f) health = 100.0f;
+                    if (walkPhase   < 0.0f) walkPhase   = 0.0f;
+                    if (wanderTimer < 0.0f || wanderTimer > SAVE_MAX_TIMER)
+                        wanderTimer = 0.0f;
+                    if (soundTimer  < 0.0f || soundTimer  > SAVE_MAX_TIMER)
+                        soundTimer  = 0.0f;
+                }
                 if (ok && type < (u8)MOB_TYPE_COUNT && mobs->count < MOBS_MAX) {
                     Mob *m = &mobs->mobs[mobs->count++];
                     m->type = (MobType)type;

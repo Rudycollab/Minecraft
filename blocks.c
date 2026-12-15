@@ -6,6 +6,7 @@
 #include "blocks.h"
 #include "raymath.h"
 #include <stdlib.h>
+#include <stdint.h>
 #include <math.h>
 #include <string.h>
 
@@ -21,7 +22,7 @@ static const BlockDef blockDefs[BLOCK_ID_COUNT] = {
     [BLOCK_SAND]    = { "sand",    { 210, 190, 130, 255 }, true,  false, false, true,  0.5f },
     [BLOCK_WOOD]    = { "wood",    { 120,  80,  40, 255 }, true,  false, false, true,  1.2f },
     [BLOCK_LEAVES]  = { "leaves",  {  55, 130,  55, 255 }, true,  true,  false, true,  0.2f },
-    [BLOCK_WATER]   = { "water",   {  50, 100, 200, 160 }, false, true,  false, false, 0.0f },
+    [BLOCK_WATER]   = { "water",   {  50, 100, 200, 160 }, false, true,  false, true,  0.0f },
     [BLOCK_LAVA]    = { "lava",    { 255, 120,  20, 255 }, false, true,  false, false, 0.0f },
     [BLOCK_BEDROCK] = { "bedrock", {  60,  60,  60, 255 }, true,  false, true,  false, 0.0f },
     /* 動物掉落物：worldgen 不生成；羊毛可放置，肉／羽毛僅為物品 */
@@ -44,19 +45,30 @@ const char *Blocks_Name(BlockID id) { return Blocks_GetDef(id)->name; }
 /* ============================================================
  * Chunk 儲存
  *
- * 結構：動態陣列保存已載入 chunk（遍歷用），
- * 查詢採線性搜尋（目前規模小；之後可由 feat/rendering
- * 視需要加空間加速）。
+ * 結構：動態陣列保存已載入 chunk（遍歷用），另有開放定址雜湊表
+ * 把 (cx,cz) 映射到陣列索引，使方塊讀寫為 O(1)。chunk 永不移除
+ * 且表容量 ≥ 2×chunk 上限（負載 ≤ 1/2），故永不需重新雜湊。
  * ============================================================ */
 typedef struct WorldChunk {
     int cx, cz;      /* chunk 座標 */
     Chunk chunk;     /* 16x16x256 = 64KB */
 } WorldChunk;
 
+/* chunk 數量上限：worldgen 為 9x9=81 個、存檔座標驗證最多
+ * 13x13=169 個，預留充分探索空間；每 chunk 64KB，上限約 64MB。
+ * 超過上限的寫入被忽略（同越界），防止損壞存檔或異常座標
+ * 造成記憶體無限增長。 */
+#define MC_MAX_CHUNKS 1024
+
+/* 雜湊表槽數：開放定址、負載 ≤ 1/2（MC_MAX_CHUNKS ≤ 2048/2），
+ * 因此填滿前永不需重新雜湊；槽值存 chunk 索引+1，0＝空槽 */
+#define CHUNK_HASH_SLOTS 2048
+
 struct BlockWorld {
     WorldChunk *chunks;
     int count;
     int cap;
+    int *hash;               /* CHUNK_HASH_SLOTS 個槽（建立時配置） */
 };
 
 /* 負數無條件捨去除法（chunk 座標計算） */
@@ -73,9 +85,37 @@ static int chunkIndex(int lx, int y, int lz)
     return (y * MC_CHUNK_SIZE + lz) * MC_CHUNK_SIZE + lx;
 }
 
+/* (cx,cz) 混合為雜湊值（整數混合，分佈均勻） */
+static unsigned chunkHash(int cx, int cz)
+{
+    uint64_t k = ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz;
+    k *= 0x9E3779B97F4A7C15ull;
+    k ^= k >> 29;
+    k *= 0xBF58476D1CE4E5B9ull;
+    k ^= k >> 32;
+    return (unsigned)k;
+}
+
+/* 雜湊查詢：回傳 (cx,cz) 對應的 chunk 索引，無則 -1 */
+static int hashFind(const BlockWorld *world, int cx, int cz)
+{
+    if (!world->hash) return -1;
+    unsigned h = chunkHash(cx, cz) & (CHUNK_HASH_SLOTS - 1u);
+    for (;;) {
+        int v = world->hash[h];
+        if (v == 0) return -1;               /* 空槽：不存在 */
+        const WorldChunk *c = &world->chunks[v - 1];
+        if (c->cx == cx && c->cz == cz) return v - 1;
+        h = (h + 1u) & (CHUNK_HASH_SLOTS - 1u);
+    }
+}
+
 BlockWorld *BlockWorld_Create(void)
 {
     BlockWorld *w = calloc(1, sizeof(BlockWorld));
+    if (!w) return NULL;
+    w->hash = calloc(CHUNK_HASH_SLOTS, sizeof(int));
+    if (!w->hash) { free(w); return NULL; }
     return w;
 }
 
@@ -83,28 +123,24 @@ void BlockWorld_Destroy(BlockWorld *world)
 {
     if (!world) return;
     free(world->chunks);
+    free(world->hash);
     free(world);
 }
 
 static const WorldChunk *findChunkAt(const BlockWorld *world, int cx, int cz)
 {
-    for (int i = 0; i < world->count; i++) {
-        if (world->chunks[i].cx == cx && world->chunks[i].cz == cz)
-            return &world->chunks[i];
-    }
-    return NULL;
+    int idx = hashFind(world, cx, cz);
+    return idx >= 0 ? &world->chunks[idx] : NULL;
 }
 
-static WorldChunk *findChunk(BlockWorld *world, int cx, int cz)
-{
-    return (WorldChunk *)findChunkAt(world, cx, cz);
-}
-
-/* 取得或建立 chunk（Set 用） */
+/* 取得或建立 chunk（Set 用）；超過 chunk 上限回傳 NULL */
 static WorldChunk *getOrCreateChunk(BlockWorld *world, int cx, int cz)
 {
-    WorldChunk *c = findChunk(world, cx, cz);
-    if (c) return c;
+    int idx = hashFind(world, cx, cz);
+    if (idx >= 0) return &world->chunks[idx];
+
+    /* 上限檢查：拒絕超量的新 chunk（同越界處理） */
+    if (world->count >= MC_MAX_CHUNKS) return NULL;
 
     if (world->count == world->cap) {
         int newCap = world->cap == 0 ? 8 : world->cap * 2;
@@ -114,10 +150,17 @@ static WorldChunk *getOrCreateChunk(BlockWorld *world, int cx, int cz)
         world->chunks = nc;
         world->cap = newCap;
     }
-    c = &world->chunks[world->count++];
+    WorldChunk *c = &world->chunks[world->count];
     c->cx = cx;
     c->cz = cz;
     memset(c->chunk.blocks, 0, sizeof(c->chunk.blocks)); /* 0 = AIR */
+
+    /* 註冊進雜湊表：負載 ≤ 1/2 保證線性探測必找到空槽 */
+    unsigned h = chunkHash(cx, cz) & (CHUNK_HASH_SLOTS - 1u);
+    while (world->hash[h] != 0)
+        h = (h + 1u) & (CHUNK_HASH_SLOTS - 1u);
+    world->hash[h] = world->count + 1;
+    world->count++;
     return c;
 }
 

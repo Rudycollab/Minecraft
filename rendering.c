@@ -74,8 +74,16 @@ static void MeshBuf_AddQuad(MeshBuf *b, const Vector3 *v, Color col)
     if (b->count + 6 > b->cap) {
         int newCap = (b->cap > 0) ? b->cap * 2 : 1024;
         while (newCap < b->count + 6) newCap *= 2;
-        b->verts = MemRealloc(b->verts, (size_t)newCap * 3 * sizeof(float));
-        b->colors = MemRealloc(b->colors, (size_t)newCap * 4);
+        float *nv = MemRealloc(b->verts, (size_t)newCap * 3 * sizeof(float));
+        unsigned char *nc = MemRealloc(b->colors, (size_t)newCap * 4);
+        if (!nv || !nc) {
+            /* 配置失敗：保留原有緩衝與容量，放棄此 quad（呼叫端稍後重試） */
+            MemFree(nv);
+            MemFree(nc);
+            return;
+        }
+        b->verts = nv;
+        b->colors = nc;
         b->cap = newCap;
     }
 
@@ -145,7 +153,9 @@ static ChunkEntry *FindEntry(Rendering *r, int cx, int cz, bool create)
 
     if (r->count == r->cap) {
         int newCap = (r->cap > 0) ? r->cap * 2 : 16;
-        r->entries = MemRealloc(r->entries, (size_t)newCap * sizeof(ChunkEntry));
+        ChunkEntry *ne = MemRealloc(r->entries, (size_t)newCap * sizeof(ChunkEntry));
+        if (!ne) return NULL;
+        r->entries = ne;
         r->cap = newCap;
     }
     ChunkEntry *e = &r->entries[r->count++];
@@ -165,6 +175,7 @@ static ChunkEntry *FindEntry(Rendering *r, int cx, int cz, bool create)
 Rendering *Rendering_Create(void)
 {
     Rendering *r = MemAlloc(sizeof(Rendering));
+    if (!r) return NULL;
     r->entries = NULL;
     r->count = 0;
     r->cap = 0;
@@ -184,6 +195,7 @@ static void ChunkEntry_FreeMeshes(ChunkEntry *e)
 
 void Rendering_Destroy(Rendering *r)
 {
+    if (!r) return;
     for (int i = 0; i < r->count; i++)
         ChunkEntry_FreeMeshes(&r->entries[i]);
     MemFree(r->entries);
@@ -303,7 +315,8 @@ void Rendering_RebuildAll(Rendering *r, const BlockWorld *world)
     for (int i = 0; i < count; i++) {
         int cx, cz;
         BlockWorld_ChunkCoord(world, i, &cx, &cz);
-        FindEntry(r, cx, cz, true)->dirty = true;
+        ChunkEntry *e = FindEntry(r, cx, cz, true);
+        if (e) e->dirty = true;
     }
     Rendering_Update(r, world);
 }
@@ -315,18 +328,26 @@ void Rendering_MarkDirty(Rendering *r, int x, int z)
     int cx = ChunkCoordOf(x);
     int cz = ChunkCoordOf(z);
 
-    FindEntry(r, cx, cz, true)->dirty = true;
+    ChunkEntry *e = FindEntry(r, cx, cz, true);
+    if (!e) return;
+    e->dirty = true;
 
     int lx = x - cx * MC_CHUNK_SIZE;
     int lz = z - cz * MC_CHUNK_SIZE;
-    if (lx == 0)
-        FindEntry(r, cx - 1, cz, true)->dirty = true;
-    else if (lx == MC_CHUNK_SIZE - 1)
-        FindEntry(r, cx + 1, cz, true)->dirty = true;
-    if (lz == 0)
-        FindEntry(r, cx, cz - 1, true)->dirty = true;
-    else if (lz == MC_CHUNK_SIZE - 1)
-        FindEntry(r, cx, cz + 1, true)->dirty = true;
+    if (lx == 0) {
+        ChunkEntry *n = FindEntry(r, cx - 1, cz, true);
+        if (n) n->dirty = true;
+    } else if (lx == MC_CHUNK_SIZE - 1) {
+        ChunkEntry *n = FindEntry(r, cx + 1, cz, true);
+        if (n) n->dirty = true;
+    }
+    if (lz == 0) {
+        ChunkEntry *n = FindEntry(r, cx, cz - 1, true);
+        if (n) n->dirty = true;
+    } else if (lz == MC_CHUNK_SIZE - 1) {
+        ChunkEntry *n = FindEntry(r, cx, cz + 1, true);
+        if (n) n->dirty = true;
+    }
 }
 
 /* 重建所有髒 chunk（繪製前每幀呼叫一次） */

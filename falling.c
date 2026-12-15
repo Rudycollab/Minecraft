@@ -101,8 +101,9 @@ static bool GroupCheck(const BlockWorld *world,
                        FallEntry *outMembers, int *outCount)
 {
     typedef struct { int x, y, z; } Coord;
-    Coord queue[FALLING_GROUP_MAX];
-    Coord visited[FALLING_GROUP_MAX];
+    /* 靜態緩衝區：避免 96KB 堆疊配置（單線呼叫，無遞迴） */
+    static Coord queue[FALLING_GROUP_MAX];
+    static Coord visited[FALLING_GROUP_MAX];
     int qh = 0, qt = 0, vc = 0;
 
     queue[qt++] = (Coord){sx, sy, sz};
@@ -169,7 +170,14 @@ static void RegisterGroup(Falling *f, const BlockWorld *world,
 
     for (int i = 0; i < count; i++) {
         if (FindEntry(f, members[i].x, members[i].y, members[i].z) < 0) {
-            AddEntry(f, members[i].x, members[i].y, members[i].z, members[i].type);
+            if (!AddEntry(f, members[i].x, members[i].y, members[i].z,
+                          members[i].type)) {
+                /* 註冊表滿／配置失敗：跳過註冊（方塊暫不墜落，不崩潰） */
+                TraceLog(LOG_WARNING,
+                         "Falling：註冊表已滿，群組 (%d,%d,%d) 未註冊",
+                         x, y, z);
+                break;
+            }
         }
     }
 }

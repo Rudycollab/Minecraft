@@ -140,8 +140,16 @@ void Mobs_Init(MobSystem *sys, const BlockWorld *world)
             z = 8 + GetRandomValue(-(int)MOBS_SPAWN_RADIUS,
                                     (int)MOBS_SPAWN_RADIUS);
             sy = FindSurfaceY(world, x, z);
+            /* 地表驗證：地表上兩格須非 solid（牛／羊高度 > 1.0，
+             * 需兩格空間），避免動物生成在樹葉／岩檐下方等密閉空間 */
+            if (sy >= 0) {
+                for (int dy = 1; dy <= 2; dy++) {
+                    u8 above = BlockWorld_Get(world, x, sy + dy, z);
+                    if (Blocks_GetDef(above)->solid) { sy = -1; break; }
+                }
+            }
         }
-        if (sy < 0) continue;   /* 重試後仍無地表：跳過此隻 */
+        if (sy < 0) continue;   /* 重試後仍無合法地表：跳過此隻 */
 
         Mob *m = &sys->mobs[sys->count++];
         m->type = (MobType)GetRandomValue(0, MOB_TYPE_COUNT - 1);
@@ -175,6 +183,10 @@ void Mobs_ApplyTraits(Mob *m)
 void Mobs_Update(MobSystem *sys, const BlockWorld *world,
                  float dt, Vector3 playerPos)
 {
+    /* dt 夾限：卡頓幀的巨大 dt 會讓 AI 計時器跳變、物理穿透 */
+    if (dt > 0.05f) dt = 0.05f;
+    if (dt < 0.0f)  dt = 0.0f;
+
     for (int i = 0; i < sys->count; i++) {
         Mob *m = &sys->mobs[i];
         const MobTraits *tr = &mobTraits[m->type];
@@ -200,9 +212,11 @@ void Mobs_Update(MobSystem *sys, const BlockWorld *world,
             m->wanderTimer = fmaxf(m->wanderTimer, 2.0f);
         }
 
-        /* ---- 物理：行走時給定方向期望速度 ---- */
+        /* ---- 物理：行走時給定方向期望速度（含空中轉向：動物掉下
+         *  懸崖後仍能在空中微調方向；Physics_Update 內部以較弱的
+         *  空中加速度處理，不會像地面般急轉） ---- */
         Vector3 wish = { 0.0f, 0.0f, 0.0f };
-        if (m->walking && m->body.grounded) {
+        if (m->walking) {
             float rad = m->yaw * 0.01745329f;   /* 度 -> 弧度 */
             wish = (Vector3){ sinf(rad), 0.0f, cosf(rad) };
         }

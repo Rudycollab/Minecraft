@@ -8,6 +8,7 @@
  *   4. 放置消耗：數量遞減、歸零時格子清空
  *   5. 存檔回合（v3）：數量、選取格與動物資料完整還原
  *   6. v1 舊存檔移轉：非空格數量視為 1、無動物資料
+ *   7. 吃肉加速：牛肉／豬肉可吃並計時，非肉類與空格不吃
  */
 #include "blocks.h"
 #include "save.h"
@@ -272,7 +273,7 @@ static void TestPlaceableFlags(void)
     CHECK(!Blocks_GetDef(BLOCK_BEEF)->placeable, "beef is not placeable");
     CHECK(!Blocks_GetDef(BLOCK_PORK)->placeable, "pork is not placeable");
     CHECK(!Blocks_GetDef(BLOCK_FEATHER)->placeable, "feather is not placeable");
-    CHECK(!Blocks_GetDef(BLOCK_WATER)->placeable, "water is not placeable");
+    CHECK(Blocks_GetDef(BLOCK_WATER)->placeable, "water is placeable");
     CHECK(Blocks_GetDef(BLOCK_STONE)->placeable, "stone is placeable");
     CHECK(Blocks_GetDef(BLOCK_DIRT)->placeable, "dirt is placeable");
     CHECK(Blocks_GetDef(BLOCK_WOOD)->placeable, "wood is placeable");
@@ -336,6 +337,63 @@ static void TestMobCombat(void)
     CHECK(Mobs_HealthFrac(&mobs, 0) == 0.0f, "health frac of missing mob is 0");
 }
 
+/* 測試 9：吃肉提升跑速（Player_EatMeat） */
+static void TestEatMeat(void)
+{
+    printf("TestEatMeat...\n");
+    Inventory inv;
+    Player pl;
+    Inv_Init(&inv);
+    Player_Init(&pl, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    CHECK(pl.speedTimer == 0.0f, "speedTimer starts at zero");
+
+    /* 空格：無法吃 */
+    CHECK(!Player_EatMeat(&pl, &inv), "empty slot: eat fails");
+    CHECK(pl.speedTimer == 0.0f, "failed eat grants no boost");
+
+    /* 牛肉：消耗一個並獲得加成 */
+    Inv_AddBlock(&inv, BLOCK_BEEF);
+    inv.selected = 0;
+    CHECK(Inv_SelectedBlock(&inv) == BLOCK_BEEF, "slot 0 is beef");
+    CHECK(Player_EatMeat(&pl, &inv), "eat beef succeeds");
+    CHECK(Inv_SelectedCount(&inv) == 0, "beef consumed to zero");
+    CHECK(pl.speedTimer == MC_EAT_BOOST_TIME, "boost timer set");
+
+    /* 第二塊牛肉：重新計時（不疊加） */
+    pl.speedTimer = 1.0f;
+    Inv_AddBlock(&inv, BLOCK_BEEF);
+    inv.selected = 0;
+    CHECK(Player_EatMeat(&pl, &inv), "eat second beef succeeds");
+    CHECK(pl.speedTimer == MC_EAT_BOOST_TIME, "timer refreshed, not stacked");
+
+    /* 豬肉：同樣可吃（消耗後第 0 格清空，肉類放回第 0 格） */
+    Inv_AddBlock(&inv, BLOCK_PORK);
+    inv.selected = 0;
+    CHECK(Inv_SelectedBlock(&inv) == BLOCK_PORK, "slot 0 is pork");
+    CHECK(Player_EatMeat(&pl, &inv), "eat pork succeeds");
+    CHECK(Inv_SelectedCount(&inv) == 0, "pork consumed");
+
+    /* 非肉類：不吃、不消耗（依序放在第 0／1／2 格） */
+    Inv_AddBlock(&inv, BLOCK_STONE);
+    inv.selected = 0;
+    CHECK(!Player_EatMeat(&pl, &inv), "stone cannot be eaten");
+    CHECK(Inv_SelectedCount(&inv) == 1, "stone not consumed");
+
+    Inv_AddBlock(&inv, BLOCK_WOOL);
+    inv.selected = 1;
+    CHECK(!Player_EatMeat(&pl, &inv), "wool cannot be eaten");
+    CHECK(Inv_SelectedCount(&inv) == 1, "wool not consumed");
+
+    Inv_AddBlock(&inv, BLOCK_FEATHER);
+    inv.selected = 2;
+    CHECK(!Player_EatMeat(&pl, &inv), "feather cannot be eaten");
+    CHECK(Inv_SelectedCount(&inv) == 1, "feather not consumed");
+
+    /* NULL 守護：不 crashes、回傳 false */
+    CHECK(!Player_EatMeat(NULL, &inv), "NULL player fails");
+    CHECK(!Player_EatMeat(&pl, NULL), "NULL inv fails");
+}
+
 int main(void)
 {
     TestInitEmpty();
@@ -346,6 +404,7 @@ int main(void)
     TestV1Migration();
     TestPlaceableFlags();
     TestMobCombat();
+    TestEatMeat();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

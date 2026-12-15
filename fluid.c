@@ -97,13 +97,30 @@ static void SetLevel(Fluid *f, u64 key, u8 level)
 static void Enqueue(Fluid *f, FluidEntry *e)
 {
     if (e->queued) return;
-    e->queued = true;
     if (f->workCount >= f->workCap) {
         int nc = f->workCap > 0 ? f->workCap * 2 : 256;
-        f->work = realloc(f->work, (size_t)nc * sizeof(u64));
+        u64 *nw = realloc(f->work, (size_t)nc * sizeof(u64));
+        if (!nw) return;   /* OOM：保留舊緩衝，不標記已排程（可稍後重試） */
+        f->work = nw;
         f->workCap = nc;
     }
+    e->queued = true;
     f->work[f->workCount++] = e->key;
+}
+
+/* 自雜湊表移除節點並釋放（水消失時回收，避免節點無限累積） */
+static void RemoveEntry(Fluid *f, u64 key)
+{
+    u32 h = HashKey(key);
+    FluidEntry *prev = NULL;
+    for (FluidEntry *e = f->table[h]; e; prev = e, e = e->next) {
+        if (e->key == key) {
+            if (prev) prev->next = e->next;
+            else      f->table[h] = e->next;
+            free(e);
+            return;
+        }
+    }
 }
 
 /* ============================================================
@@ -219,9 +236,10 @@ void Fluid_Update(Fluid *f, BlockWorld *world, Rendering *renderer)
         if (y < 0 || y >= MC_CHUNK_HEIGHT) continue;
         if (!InWorldBounds(x, z)) continue;
 
-        /* 該格已不是水（被覆蓋／移除）→ 跳過 */
+        /* 該格已不是水（被覆蓋／移除）→ 回收節點並跳過。
+         * 不可只把 level 歸零：殘留的 level-0 節點之後會被誤判為源頭。 */
         if (BlockWorld_Get(world, x, y, z) != BLOCK_WATER) {
-            e->level = 0;
+            RemoveEntry(f, key);
             continue;
         }
 
@@ -245,7 +263,7 @@ void Fluid_Update(Fluid *f, BlockWorld *world, Rendering *renderer)
          * 必須在水平擴散之前檢查，否則水會回填缺口而無法退去 */
         if (level < FLUID_MAX_LEVEL && !HasHigherNeighbor(f, world, x, y, z, level)) {
             BlockWorld_Set(world, x, y, z, BLOCK_AIR);
-            e->level = 0;
+            RemoveEntry(f, key);   /* 水已消失：回收節點，避免殘留 level-0 被誤判為源頭 */
             if (renderer) Rendering_MarkDirty(renderer, x, z);
             /* 喚醒水相鄰：它們可能因此失去更高水位相鄰而需退水 */
             for (int i = 0; i < 6; i++) {

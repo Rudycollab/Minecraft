@@ -116,6 +116,19 @@ static bool OverlapsSolidAABB(const PhysicsBody *b, const BlockWorld *w,
            (z + 1.0f > BodyMin(b, 2) + PHYSICS_CONTACT_EPS);
 }
 
+/* 剛體 AABB 是否與任何 solid 方塊重疊（去嵌入安全檢查用） */
+static bool BodyOverlapsAny(const PhysicsBody *b, const BlockWorld *w)
+{
+    int x0 = (int)floorf(BodyMin(b, 0)), x1 = (int)floorf(BodyMax(b, 0));
+    int y0 = (int)floorf(BodyMin(b, 1)), y1 = (int)floorf(BodyMax(b, 1));
+    int z0 = (int)floorf(BodyMin(b, 2)), z1 = (int)floorf(BodyMax(b, 2));
+    for (int y = y0; y <= y1; y++)
+        for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++)
+                if (OverlapsSolidAABB(b, w, x, y, z)) return true;
+    return false;
+}
+
 /* ============================================================
  * 單軸位移＋碰撞解析
  * ============================================================ */
@@ -127,11 +140,53 @@ static bool OverlapsSolidAABB(const PhysicsBody *b, const BlockWorld *w,
  *      最近的阻擋面吸附，該軸速度歸零
  *   3. Y 軸向下碰撞時標記 grounded
  */
+/*
+ * v==0 去嵌入：剛體在此軸速度為 0 但 AABB 嵌入 solid 時（例如損壞存檔
+ * 把方塊放進身體、或世界生成重疊），沿此軸推到最近無重疊的面；
+ * +／− 兩方向取較小位移，推出後若仍與任何 solid 重疊（例如推出方向
+ * 是地板或另一面牆）則還原，等速度非零時由正常碰撞解析處理。
+ */
+static void DepenetrateAxis(PhysicsBody *b, const BlockWorld *w, int axis)
+{
+    int x0 = (int)floorf(BodyMin(b, 0)), x1 = (int)floorf(BodyMax(b, 0));
+    int y0 = (int)floorf(BodyMin(b, 1)), y1 = (int)floorf(BodyMax(b, 1));
+    int z0 = (int)floorf(BodyMin(b, 2)), z1 = (int)floorf(BodyMax(b, 2));
+
+    float best = 0.0f;
+    bool  found = false;
+
+    for (int y = y0; y <= y1; y++) {
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                if (!OverlapsSolidAABB(b, w, x, y, z)) continue;
+                int hb = (axis == 0) ? x : (axis == 1) ? y : z;
+                /* +方向：BODY 下緣推到方塊遠面；−方向：上緣推到方塊近面 */
+                float dp = ((float)hb + 1.0f) - BodyMin(b, axis);
+                float dm = ((float)hb)       - BodyMax(b, axis);
+                float cand = (fabsf(dp) <= fabsf(dm)) ? dp : dm;
+                if (!found || fabsf(cand) < fabsf(best)) {
+                    best  = cand;
+                    found = true;
+                }
+            }
+        }
+    }
+    if (!found) return;
+
+    float old = *AxisPtr(b, axis);
+    *AxisPtr(b, axis) = old + best;
+    if (BodyOverlapsAny(b, w))          /* 推出後仍嵌入：還原，避免越推越深 */
+        *AxisPtr(b, axis) = old;
+}
+
 static void MoveAxis(PhysicsBody *b, const BlockWorld *w,
                      float dt, int axis)
 {
     float v = GetAxisVel(b, axis);
-    if (v == 0.0f) return;
+    if (v == 0.0f) {
+        DepenetrateAxis(b, w, axis);   /* 靜止但嵌入：去嵌入（見函式註解） */
+        return;
+    }
 
     float dist  = v * dt;
     int   steps = (int)ceilf(fabsf(dist) / PHYSICS_MAX_STEP);

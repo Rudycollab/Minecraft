@@ -34,6 +34,7 @@ enum SoundIndex {
     SND_JUMP,      /* 跳躍 */
     SND_LAND,      /* 落地 */
     SND_UI,        /* UI 點擊 */
+    SND_EAT,       /* 吃肉 */
     SND_COW,       /* 牛叫聲 */
     SND_SHEEP,     /* 羊叫聲 */
     SND_PIG,       /* 豬叫聲 */
@@ -208,6 +209,14 @@ static int LoadAllSounds(void)
     soundsLoaded[SND_UI] = LoadSynth(&sounds[SND_UI], buf, n);
     if (soundsLoaded[SND_UI]) loaded++;
 
+    /* 吃肉：兩段短「咀嚼」悶響（低通噪音脈衝，中間留些許空隙） */
+    n = AUDIO_SAMPLE_RATE * 16 / 100;
+    int bite = n / 4;
+    SynthThud(buf, bite, 0.15f, 30.0f, 0.50f);
+    SynthThud(buf + bite * 2, bite, 0.15f, 30.0f, 0.45f);
+    soundsLoaded[SND_EAT] = LoadSynth(&sounds[SND_EAT], buf, n);
+    if (soundsLoaded[SND_EAT]) loaded++;
+
     /* 牛：低頻「哞」——慢掃頻＋輕微顫音，較長 */
     n = AUDIO_SAMPLE_RATE * 60 / 100;
     SynthVoice(buf, n, 220.0f, 160.0f, 6.0f, 0.35f, 0.75f, 3.5f);
@@ -350,6 +359,11 @@ void Audio_PlayLand(float impactSpeed)
 void Audio_PlayUiClick(void)
 {
     Play(SND_UI, 0.50f, 1.0f, 0.0f);
+}
+
+void Audio_PlayEat(void)
+{
+    Play(SND_EAT, 0.55f, 1.0f, 0.10f);
 }
 
 void Audio_PlayAnimal(AnimalSound type)

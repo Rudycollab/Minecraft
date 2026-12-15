@@ -26,6 +26,7 @@ typedef struct Player {
     float       pitch;  /* 視角俯仰角（度，+上 -下） */
     float       bobPhase;  /* 頭部搖晃相位累加器 */
     float       bobAmp;    /* 頭部搖晃振幅（0~1，靜止時衰減到 0） */
+    float       speedTimer;  /* 吃肉跑速加成剩餘時間（秒，0＝無加成；不存檔） */
 } Player;
 
 /* ============================================================
@@ -40,6 +41,13 @@ void Player_Init(Player *p, float x, float y, float z, float yaw, float pitch);
  * 內部消費 GetMouseDelta()，每幀只應呼叫一次。
  */
 void Player_Update(Player *p, const BlockWorld *world, float dt);
+
+/*
+ * 吃肉：目前選取格為牛肉／豬肉且數量 > 0 時，消耗一個並獲得跑速
+ * 加成（MC_EAT_BOOST_TIME 秒、倍率 MC_EAT_BOOST_MULT；重吃重新計時）。
+ * 成功回傳 true；非肉類、數量不足或參數為 NULL 時不消耗、回傳 false。
+ */
+bool Player_EatMeat(Player *p, Inventory *inv);
 
 /* 視角方向單位向量（yaw/pitch -> 向量） */
 Vector3 Player_Dir(const Player *p);

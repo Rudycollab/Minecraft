@@ -5,6 +5,8 @@
 /minecraft
 /raylib.dll
 /libraylib.so*
+/test_fluid
+/test_inv
 
 # 遊戲存檔（本機產物，不入庫）
 world.sav
