@@ -1,7 +1,7 @@
 # 編譯產物
 *.o
 *.d
-minecraft.exe
+*.exe
 /minecraft
 /raylib.dll
 /libraylib.so*
@@ -9,6 +9,9 @@ minecraft.exe
 # 遊戲存檔（本機產物，不入庫）
 world.sav
 world.sav.*
+
+# 遊戲截圖產物（TakeScreenshot 自動產生）
+screenshot*.png
 
 # 編輯器/系統暫存
 .vscode/
