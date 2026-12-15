@@ -533,6 +533,74 @@ static void TestBreeding(void)
     BlockWorld_Destroy(w);
 }
 
+/* 測試 12：自動跳上台階：行走中的動物遇到前方 1 格台階會自動起跳
+ * 爬上（物理 wantJump），不會卡在高差處；2 格牆則不跳 */
+static void TestStepClimb(void)
+{
+    printf("TestStepClimb...\n");
+    BlockWorld *w = BlockWorld_Create();
+    WorldGen_Generate(w, 0, 0, 0, 0);
+
+    /* 找測試點 (4,4) 的地表 */
+    int sy = -1;
+    for (int y = MC_CHUNK_HEIGHT - 1; y > 0; y--) {
+        u8 id = BlockWorld_Get(w, 4, y, 4);
+        const BlockDef *def = Blocks_GetDef(id);
+        if (def->solid && !def->transparent) { sy = y; break; }
+    }
+    CHECK(sy >= 0, "surface exists for step-climb test");
+    if (sy < 0) { BlockWorld_Destroy(w); return; }
+
+    /* 整平 x 3..5、z 3..10 的地面至高度 sy 並清空上方；
+     * 再由 z=5 起鋪 1 格高平台（z 5..9）：z=5 邊即 1 格台階；
+     * 平台遠端 z=10 立 2 格高牆（頂比平台高 2 格）：
+     * 牛爬上平台後被牆擋住不會走出邊界，且 2 格牆不該起跳 */
+    for (int x = 3; x <= 5; x++) {
+        for (int z = 3; z <= 10; z++) {
+            BlockWorld_Set(w, x, sy, z, BLOCK_STONE);
+            for (int y = sy + 1; y <= sy + 8; y++)
+                BlockWorld_Set(w, x, y, z, BLOCK_AIR);
+            if (z >= 5 && z <= 9)
+                BlockWorld_Set(w, x, sy + 1, z, BLOCK_STONE);
+            if (z == 10) {
+                BlockWorld_Set(w, x, sy + 2, z, BLOCK_STONE);
+                BlockWorld_Set(w, x, sy + 3, z, BLOCK_STONE);
+            }
+        }
+    }
+
+    MobSystem mobs;
+    memset(&mobs, 0, sizeof(mobs));
+    mobs.count = 1;
+    mobs.mobs[0].type = MOB_COW;
+    /* 牛站低地 (z=3.5) 面朝 +Z（yaw=0）：前方 z=5 為 1 格台階 */
+    Physics_Init(&mobs.mobs[0].body, 4.5f, (float)sy + 1.0f, 3.5f);
+    Mobs_ApplyTraits(&mobs.mobs[0]);
+    mobs.mobs[0].health = 10.0f;
+    mobs.mobs[0].walking = true;
+    mobs.mobs[0].yaw = 0.0f;          /* wish = (0,0,1)：直走撞台階 */
+    mobs.mobs[0].wanderTimer = 1e6f;  /* 凍結漫遊換向 */
+    mobs.respawnTimer = 1e6f;         /* 不觸發補充生成 */
+    mobs.breedTimer = 1e6f;           /* 不觸發繁殖 */
+
+    Vector3 playerPos = { 8.5f, (float)sy + 1.0f, 8.5f };
+
+    /* 模擬 10 秒：牛前行、遇台階自動起跳爬上平台，
+     * 之後被遠端 2 格牆擋住留在平台上 */
+    for (int i = 0; i < 200; i++)
+        Mobs_Update(&mobs, w, 0.05f, playerPos);
+
+    CHECK(mobs.mobs[0].body.grounded, "mob stays grounded after climbing");
+    CHECK(mobs.mobs[0].body.pos.y >= (float)sy + 2.0f,
+          "mob jumps onto a 1-block step");
+    CHECK(mobs.mobs[0].body.pos.z > 5.5f,
+          "mob makes forward progress past the step");
+    CHECK(mobs.mobs[0].body.pos.z < 10.0f,
+          "mob does not jump over a 2-block wall");
+
+    BlockWorld_Destroy(w);
+}
+
 int main(void)
 {
     TestInitEmpty();
@@ -546,6 +614,7 @@ int main(void)
     TestEatMeat();
     TestRespawn();
     TestBreeding();
+    TestStepClimb();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

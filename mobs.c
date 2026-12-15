@@ -297,11 +297,27 @@ void Mobs_Update(MobSystem *sys, const BlockWorld *world,
          *  懸崖後仍能在空中微調方向；Physics_Update 內部以較弱的
          *  空中加速度處理，不會像地面般急轉） ---- */
         Vector3 wish = { 0.0f, 0.0f, 0.0f };
+        bool wantJump = false;
         if (m->walking) {
             float rad = m->yaw * 0.01745329f;   /* 度 -> 弧度 */
             wish = (Vector3){ sinf(rad), 0.0f, cosf(rad) };
+
+            /* ---- 自動跳上 1 格台階：行走且站立時，偵測 AABB 前緣外
+             *  一格——腳底高度格為 solid 且其上兩格淨空即為 1 格台階，
+             *  起跳（跳高 ~1.27 格足以越過 1 格）；2 格以上高牆不跳
+             *  （頂著牆走到漫遊換向為止），避免對牆反覆起跳 ---- */
+            if (m->body.grounded) {
+                float ahead = m->body.halfWidth + 0.1f;
+                int fx = (int)floorf(m->body.pos.x + sinf(rad) * ahead);
+                int fz = (int)floorf(m->body.pos.z + cosf(rad) * ahead);
+                int fy = (int)floorf(m->body.pos.y);
+                if (Blocks_GetDef(BlockWorld_Get(world, fx, fy, fz))->solid &&
+                    !Blocks_GetDef(BlockWorld_Get(world, fx, fy + 1, fz))->solid &&
+                    !Blocks_GetDef(BlockWorld_Get(world, fx, fy + 2, fz))->solid)
+                    wantJump = true;
+            }
         }
-        Physics_Update(&m->body, world, dt, wish, false, tr->speed);
+        Physics_Update(&m->body, world, dt, wish, wantJump, tr->speed);
 
         /* ---- 腿部動畫相位：行走時依速度推進，站立時緩回中性 ---- */
         if (m->walking && m->body.grounded) {
