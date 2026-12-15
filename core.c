@@ -33,6 +33,7 @@
 #include "mobs.h"
 #include "fluid.h"
 #include "falling.h"
+#include "craft.h"
 #include "raylib.h"
 #include "raymath.h"
 #include <math.h>
@@ -335,12 +336,26 @@ static void UpdateBlockInteraction(Game *game)
             if (!def->indestructible && def->hardness > 0.0f) {
                 game->mining = true;
                 game->mineBlock = game->hitBlock;
-                game->mineProgress += GetFrameTime();
+
+                /* 工具加速（feat/craft）：快捷列選取鎬／鏟子時加快挖掘。
+                 * 鎬對所有方塊有效；鏟子對泥土／草／沙有效。
+                 * 速度 = 1 + 0.5 × 工具階（木 1.5、石 2.0、鐵 2.5） */
+                float speed = 1.0f;
+                BlockID sel = Inv_SelectedBlock(&game->inv);
+                int tier = Blocks_ToolTier(sel);
+                if (tier > 0 &&
+                    (Blocks_IsPickaxe(sel) ||
+                     (Blocks_IsShovel(sel) &&
+                      (id == BLOCK_DIRT || id == BLOCK_GRASS ||
+                       id == BLOCK_SAND))))
+                    speed = 1.0f + 0.5f * (float)tier;
+
+                game->mineProgress += GetFrameTime() * speed;
                 game->mineFrac = game->mineProgress / def->hardness;
                 if (game->mineFrac > 1.0f) game->mineFrac = 1.0f;
 
                 if (game->mineProgress >= def->hardness) {
-                    /* 破壞完成：移除方塊＋收入背包＋音效，重設進度 */
+                    /* 破壞完成：移除方塊＋收入掉落物＋音效，重設進度 */
                     BlockWorld_Set(game->world,
                                    game->hitBlock.x, game->hitBlock.y,
                                    game->hitBlock.z, BLOCK_AIR);
@@ -348,7 +363,7 @@ static void UpdateBlockInteraction(Game *game)
                                         game->hitBlock.x, game->hitBlock.z);
                     Fluid_Notify(game->fluid, game->world,
                                  game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
-                    Backpack_Add(&game->bp, id);
+                    Backpack_Add(&game->bp, Blocks_DropFor(id));
                     Audio_PlayBreak(id);
                     /* 重力（fix/falling-physics）：檢查被挖格 6 相鄰格群組 */
                     Falling_Notice(game->falling, game->world,
@@ -430,6 +445,19 @@ static void UpdateBlockInteraction(Game *game)
         }
 
         if (!game->hasHit) return;
+
+        /* 工作站：右鍵開啟合成／燒煉介面（feat/craft） */
+        BlockID hitId = BlockWorld_Get(game->world,
+                                       game->hitBlock.x, game->hitBlock.y,
+                                       game->hitBlock.z);
+        if (hitId == BLOCK_CRAFTING_TABLE) {
+            game->state = STATE_CRAFTING;
+            return;
+        }
+        if (hitId == BLOCK_FURNACE) {
+            game->state = STATE_FURNACE;
+            return;
+        }
 
         /* 選取格必須有方塊才能放置，且背包須有該種類存量 */
         BlockID placeId = Inv_SelectedBlock(&game->inv);
@@ -644,6 +672,14 @@ static void UpdateGame(Game *game, float dt)
                 game->bpHeld = -1;   /* 丟棄目前拿起的方塊 */
             }
             break;
+        case STATE_CRAFTING:
+            /* ESC 關閉合成介面（feat/craft） */
+            if (IsKeyPressed(KEY_ESCAPE)) EnterPlaying(game);
+            break;
+        case STATE_FURNACE:
+            /* ESC 關閉熔爐介面（feat/craft） */
+            if (IsKeyPressed(KEY_ESCAPE)) EnterPlaying(game);
+            break;
         case STATE_MENU:
             /* 主選單 ESC 直接離開（與點「結束遊戲」相同） */
             if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_QUIT;
@@ -839,6 +875,22 @@ static void DrawGame(Game *game)
             /* 背包畫面（feat/gui）：點擊拿起／指派於此幀處理 */
             Gui_DrawBackpack(&game->bp, &game->inv, &game->bpHeld);
             break;
+        case STATE_CRAFTING: {
+            DrawPlaying(game);
+            DrawHudOverlay(game);
+            /* 合成介面（feat/craft）：點擊列後執行合成 */
+            int clicked = Gui_DrawCrafting(&game->bp);
+            if (clicked >= 0) Craft_TryCraft(&game->bp, clicked);
+            break;
+        }
+        case STATE_FURNACE: {
+            DrawPlaying(game);
+            DrawHudOverlay(game);
+            /* 熔爐介面（feat/craft）：點擊列後執行燒煉 */
+            int clicked = Gui_DrawFurnace(&game->bp);
+            if (clicked >= 0) Smelt_TrySmelt(&game->bp, clicked);
+            break;
+        }
         case STATE_MENU: {
             DrawPlaying(game);
             /* 主選單（feat/gui） */

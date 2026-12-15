@@ -1,5 +1,5 @@
 /*
- * test_inv.c - 背包（Backpack）＋存檔回合單元測試
+ * test_inv.c - 背包（Backpack）＋存檔回合＋合成／燒煉／世界生成單元測試
  *
  * 驗證：
  *   1. 背包初始為空；快捷列初始為空
@@ -10,12 +10,16 @@
  *   6. 吃肉：牛肉／豬肉需背包存量才吃並計時，非肉類與空格不吃
  *   7. 動物掉落入背包：Mobs_Damage/Mobs_Kill/Mobs_HitByArrow
  *   8. 動物補充生成：低於門檻定時補充、高於門檻不生成
+ *   9. 工作檯合成（素材足夠即產出、不足不消耗、無效索引）
+ *  10. 熔爐燒煉（索引式、燃料消耗、不足不消耗）
+ *  11. 世界生成（洞穴、四種礦物、岩漿存在）
  */
 #include "blocks.h"
 #include "save.h"
 #include "worldgen.h"
 #include "player.h"
 #include "mobs.h"
+#include "craft.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -428,6 +432,144 @@ static void TestMobRefill(void)
     BlockWorld_Destroy(w);
 }
 
+/* 測試 9：工作檯合成（素材足夠即產出、不足不消耗、無效索引） */
+static void TestCrafting(void)
+{
+    printf("TestCrafting...\n");
+    CHECK(Craft_RecipeCount() == 10, "10 crafting recipes defined");
+
+    /* 配方 0：1 木頭 -> 4 木棒 */
+    Backpack bp;
+    Backpack_Init(&bp);
+    Backpack_Add(&bp, BLOCK_WOOD);
+    CHECK(Craft_TryCraft(&bp, 0), "craft sticks with 1 wood");
+    CHECK(Backpack_Count(&bp, BLOCK_WOOD) == 0, "wood consumed");
+    CHECK(Backpack_Count(&bp, BLOCK_STICK) == 4, "4 sticks produced");
+
+    /* 素材不足：不消耗任何東西 */
+    Backpack bp2;
+    Backpack_Init(&bp2);
+    Backpack_Add(&bp2, BLOCK_WOOD);   /* 只有 1 木頭，火把需 1 煤＋1 木棒 */
+    CHECK(!Craft_TryCraft(&bp2, 2), "craft fails without materials");
+    CHECK(Backpack_Count(&bp2, BLOCK_WOOD) == 1, "failed craft consumes nothing");
+
+    /* 無效索引 */
+    CHECK(!Craft_TryCraft(&bp, -1), "negative recipe index rejected");
+    CHECK(!Craft_TryCraft(&bp, 999), "out-of-range recipe index rejected");
+
+    /* 配方內容查詢：配方 3（熔爐：8 石頭） */
+    CraftInput inputs[CRAFT_MAX_INPUTS];
+    BlockID outId;
+    int outCount;
+    int n = Craft_GetRecipe(3, inputs, CRAFT_MAX_INPUTS, &outId, &outCount);
+    CHECK(n == 1 && inputs[0].id == BLOCK_STONE && inputs[0].count == 8,
+          "recipe 3 needs 8 stone");
+    CHECK(outId == BLOCK_FURNACE && outCount == 1,
+          "recipe 3 outputs 1 furnace");
+    CHECK(Craft_GetRecipe(-1, inputs, CRAFT_MAX_INPUTS, &outId, &outCount) == 0,
+          "invalid recipe query returns 0");
+
+    /* 多素材配方：木鎬＝3 木頭＋2 木棒 */
+    Backpack bp3;
+    Backpack_Init(&bp3);
+    for (int i = 0; i < 3; i++) Backpack_Add(&bp3, BLOCK_WOOD);
+    for (int i = 0; i < 2; i++) Backpack_Add(&bp3, BLOCK_STICK);
+    CHECK(Craft_TryCraft(&bp3, 4), "craft wooden pickaxe");
+    CHECK(Backpack_Count(&bp3, BLOCK_WOODEN_PICKAXE) == 1,
+          "wooden pickaxe produced");
+    CHECK(Backpack_Count(&bp3, BLOCK_WOOD) == 0 && Backpack_Count(&bp3, BLOCK_STICK) == 0,
+          "pickaxe materials consumed");
+}
+
+/* 測試 10：熔爐燒煉（索引式、燃料消耗、不足不消耗） */
+static void TestSmelting(void)
+{
+    printf("TestSmelting...\n");
+    CHECK(Smelt_RecipeCount() == 4, "4 smelting recipes defined");
+
+    /* 烤牛肉：牛肉＋煤炭 -> 烤牛肉，煤炭消耗 */
+    Backpack bp;
+    Backpack_Init(&bp);
+    Backpack_Add(&bp, BLOCK_BEEF);
+    Backpack_Add(&bp, BLOCK_COAL);
+    CHECK(Smelt_TrySmelt(&bp, 0), "smelt beef");
+    CHECK(Backpack_Count(&bp, BLOCK_COOKED_BEEF) == 1, "cooked beef produced");
+    CHECK(Backpack_Count(&bp, BLOCK_BEEF) == 0, "beef consumed");
+    CHECK(Backpack_Count(&bp, BLOCK_COAL) == 0, "coal fuel consumed");
+
+    /* 無燃料：不消耗任何東西 */
+    Backpack bp2;
+    Backpack_Init(&bp2);
+    Backpack_Add(&bp2, BLOCK_BEEF);
+    CHECK(!Smelt_TrySmelt(&bp2, 0), "smelt fails without fuel");
+    CHECK(Backpack_Count(&bp2, BLOCK_BEEF) == 1, "no-fuel smelt consumes nothing");
+
+    /* 索引與素材不符：有牛肉但燒鐵礦配方 -> 失敗 */
+    Backpack bp3;
+    Backpack_Init(&bp3);
+    Backpack_Add(&bp3, BLOCK_BEEF);
+    Backpack_Add(&bp3, BLOCK_COAL);
+    CHECK(!Smelt_TrySmelt(&bp3, 2), "wrong recipe index fails");
+    CHECK(Backpack_Count(&bp3, BLOCK_BEEF) == 1 && Backpack_Count(&bp3, BLOCK_COAL) == 1,
+          "wrong-index smelt consumes nothing");
+
+    /* 煉鐵：鐵礦＋煤炭 -> 鐵錠 */
+    Backpack bp4;
+    Backpack_Init(&bp4);
+    Backpack_Add(&bp4, BLOCK_IRON_ORE);
+    Backpack_Add(&bp4, BLOCK_COAL);
+    CHECK(Smelt_TrySmelt(&bp4, 2), "smelt iron ore");
+    CHECK(Backpack_Count(&bp4, BLOCK_IRON_INGOT) == 1, "iron ingot produced");
+
+    /* 無效索引 */
+    CHECK(!Smelt_TrySmelt(&bp4, -1), "negative smelt index rejected");
+    CHECK(!Smelt_TrySmelt(&bp4, 99), "out-of-range smelt index rejected");
+}
+
+/* 測試 11：世界生成（洞穴、四種礦物、岩漿存在於洞穴區） */
+static void TestWorldGenCaves(void)
+{
+    printf("TestWorldGenCaves...\n");
+    BlockWorld *w = BlockWorld_Create();
+    WorldGen_Generate(w, 0, 3, 0, 3);   /* 64x64 區塊 */
+
+    int coal = 0, iron = 0, gold = 0, diamond = 0, lava = 0, caveAir = 0;
+    for (int x = 0; x < 64; x++) {
+        for (int z = 0; z < 64; z++) {
+            for (int y = 0; y < MC_CHUNK_HEIGHT; y++) {
+                BlockID id = BlockWorld_Get(w, x, y, z);
+                switch (id) {
+                    case BLOCK_COAL_ORE:    coal++; break;
+                    case BLOCK_IRON_ORE:    iron++; break;
+                    case BLOCK_GOLD_ORE:    gold++; break;
+                    case BLOCK_DIAMOND_ORE: diamond++; break;
+                    case BLOCK_LAVA:        lava++; break;
+                    case BLOCK_AIR:
+                        /* 洞穴：y<10 且上方為實心方塊的空氣格 */
+                        if (y < 10) {
+                            BlockID above = BlockWorld_Get(w, x, y + 1, z);
+                            if (above != BLOCK_AIR && above != BLOCK_WATER)
+                                caveAir++;
+                        }
+                        break;
+                    default: break;
+                }
+            }
+        }
+    }
+
+    CHECK(coal > 0,    "coal ore generated");
+    CHECK(iron > 0,    "iron ore generated");
+    CHECK(gold > 0,    "gold ore generated");
+    CHECK(diamond > 0, "diamond ore generated");
+    CHECK(coal > iron && iron > gold && gold > diamond,
+          "ore rarity order: coal > iron > gold > diamond");
+    CHECK(lava > 0,    "lava generated in caves");
+    CHECK(caveAir > 0, "cave air pockets generated");
+
+    BlockWorld_Destroy(w);
+}
+
 int main(void)
 {
     TestInitEmpty();
@@ -438,6 +580,9 @@ int main(void)
     TestEatMeat();
     TestMobDrops();
     TestMobRefill();
+    TestCrafting();
+    TestSmelting();
+    TestWorldGenCaves();
     printf("inv tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

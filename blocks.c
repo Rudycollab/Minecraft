@@ -31,6 +31,30 @@ static const BlockDef blockDefs[BLOCK_ID_COUNT] = {
     [BLOCK_BEEF]    = { "beef",    { 200,  80,  80, 255 }, true,  false, false, false, 0.5f },
     [BLOCK_PORK]    = { "pork",    { 235, 150, 150, 255 }, true,  false, false, false, 0.5f },
     [BLOCK_FEATHER] = { "feather", { 250, 250, 250, 255 }, true,  false, false, false, 0.5f },
+    /* 洞穴礦物（深層生成；可放置） */
+    [BLOCK_COAL_ORE]    = { "coal_ore",    { 100, 100, 100, 255 }, true, false, false, true, 2.0f },
+    [BLOCK_IRON_ORE]    = { "iron_ore",    { 150, 140, 130, 255 }, true, false, false, true, 2.5f },
+    [BLOCK_GOLD_ORE]    = { "gold_ore",    { 200, 170,  80, 255 }, true, false, false, true, 2.5f },
+    [BLOCK_DIAMOND_ORE] = { "diamond_ore", { 100, 200, 200, 255 }, true, false, false, true, 3.0f },
+    /* 功能方塊（右鍵開啟合成／燒煉介面） */
+    [BLOCK_CRAFTING_TABLE] = { "crafting_table", { 150, 110, 70, 255 }, true, false, false, true, 1.0f },
+    [BLOCK_FURNACE]        = { "furnace",        {  90,  90,  90, 255 }, true, false, false, true, 1.5f },
+    [BLOCK_TORCH]          = { "torch",          { 255, 200,  80, 255 }, false, true, false, true, 0.05f },
+    /* 非方塊物品（僅物品欄／合成／燒煉產出） */
+    [BLOCK_STICK]       = { "stick",       { 140, 100,  60, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_COAL]        = { "coal",        {  40,  40,  40, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_IRON_INGOT]  = { "iron_ingot",  { 220, 220, 220, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_GOLD_INGOT]  = { "gold_ingot",  { 250, 210,  90, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_DIAMOND]     = { "diamond",     { 110, 230, 230, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_COOKED_BEEF] = { "cooked_beef", { 160,  90,  50, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_COOKED_PORK] = { "cooked_pork", { 200, 130,  90, 255 }, true, false, false, false, 0.5f },
+    /* 工具物品（選取時加快挖掘；不可放置） */
+    [BLOCK_WOODEN_PICKAXE] = { "wooden_pickaxe", { 150, 110, 70, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_STONE_PICKAXE]  = { "stone_pickaxe",  { 140, 140, 140, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_IRON_PICKAXE]   = { "iron_pickaxe",   { 200, 200, 200, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_WOODEN_SHOVEL]  = { "wooden_shovel",  { 150, 110, 70, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_STONE_SHOVEL]   = { "stone_shovel",   { 140, 140, 140, 255 }, true, false, false, false, 0.5f },
+    [BLOCK_IRON_SHOVEL]    = { "iron_shovel",    { 200, 200, 200, 255 }, true, false, false, false, 0.5f },
 };
 
 const BlockDef *Blocks_GetDef(BlockID id)
@@ -42,6 +66,39 @@ const BlockDef *Blocks_GetDef(BlockID id)
 Color Blocks_Color(BlockID id) { return Blocks_GetDef(id)->color; }
 
 const char *Blocks_Name(BlockID id) { return Blocks_GetDef(id)->name; }
+
+/* 破壞方塊的掉落物：煤礦掉煤炭、鑽石礦掉鑽石，其餘掉自身 */
+BlockID Blocks_DropFor(BlockID id)
+{
+    switch (id) {
+        case BLOCK_COAL_ORE:    return BLOCK_COAL;
+        case BLOCK_DIAMOND_ORE: return BLOCK_DIAMOND;
+        default:                return id;
+    }
+}
+
+/* 工具判定 */
+int Blocks_ToolTier(BlockID id)
+{
+    switch (id) {
+        case BLOCK_WOODEN_PICKAXE: case BLOCK_WOODEN_SHOVEL: return 1;
+        case BLOCK_STONE_PICKAXE:  case BLOCK_STONE_SHOVEL:  return 2;
+        case BLOCK_IRON_PICKAXE:   case BLOCK_IRON_SHOVEL:   return 3;
+        default: return 0;
+    }
+}
+
+bool Blocks_IsPickaxe(BlockID id)
+{
+    return id == BLOCK_WOODEN_PICKAXE || id == BLOCK_STONE_PICKAXE ||
+           id == BLOCK_IRON_PICKAXE;
+}
+
+bool Blocks_IsShovel(BlockID id)
+{
+    return id == BLOCK_WOODEN_SHOVEL || id == BLOCK_STONE_SHOVEL ||
+           id == BLOCK_IRON_SHOVEL;
+}
 
 /* ============================================================
  * Chunk 儲存
@@ -339,4 +396,23 @@ bool Backpack_Consume(Backpack *bp, BlockID id)
     if (bp->counts[id] <= 0) return false;
     bp->counts[id]--;
     return true;
+}
+
+/* ---- 合成／燒煉用批量操作 ---- */
+
+int Backpack_Remove(Backpack *bp, BlockID id, int count)
+{
+    if (id <= BLOCK_AIR || id >= BLOCK_ID_COUNT) return 0;
+    if (bp->counts[id] < count) return 0;    /* 不足則不消耗任何東西 */
+    bp->counts[id] -= count;
+    return count;
+}
+
+int Backpack_AddMany(Backpack *bp, BlockID id, int count)
+{
+    if (id <= BLOCK_AIR || id >= BLOCK_ID_COUNT) return 0;
+    int room = INT_MAX - bp->counts[id];
+    int added = count < room ? count : room;
+    bp->counts[id] += added;
+    return added;
 }

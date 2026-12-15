@@ -22,6 +22,7 @@
 
 #include "gui.h"
 #include "ui_codepoints.h"
+#include "craft.h"
 #include "raylib.h"
 #include <stdio.h>
 #include <string.h>
@@ -363,10 +364,6 @@ GuiMenuResult Gui_DrawPauseMenu(void)
     if (Gui_Button((GuiButton){ { bx, by, bw, bh }, "不存檔離開", 20 }))
         return GUI_MENU_QUIT;
 
-    /* 提示 */
-    Gui_TextCenter("ESC 繼續    F11 全螢幕", sw / 2, by + 24, 16,
-                   (Color){ 200, 200, 200, 255 });
-
     return GUI_MENU_NONE;
 }
 
@@ -490,4 +487,179 @@ void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld)
     /* 底部提示 */
     Gui_TextCenter("B 或 ESC 關閉", sw / 2, sh - 60, 16,
                    (Color){ 200, 200, 200, 255 });
+}
+
+/* ============================================================
+ * 工作站介面：合成檯／熔爐（feat/craft）
+ *
+ * 字型子集（ui_codepoints.h）僅含特定字形，標題用 "Craft"／"Fire"
+ * （皆為子集內碼位），配方列以圖示呈現：
+ *   - 每列：輸入圖示（含數量）→ 產物圖示（含數量）
+ *   - 素材足夠的列可點擊合成／燒煉；不足則灰顯
+ *   - 回傳被點擊的列索引（-1 無），供 core.c 執行合成／燒煉
+ *     （避免在繪製函式中直接修改遊戲狀態）
+ * ============================================================ */
+
+/* 以方塊色繪製物品圖示（含數量大字） */
+static void DrawItemIcon(BlockID id, int count, int x, int y, int size)
+{
+    DrawRectangle(x, y, size, size, (Color){ 0, 0, 0, 150 });
+    DrawRectangleLines(x, y, size, size, (Color){ 120, 120, 120, 255 });
+    if (id == BLOCK_AIR || count <= 0) return;
+
+    DrawRectangle(x + 6, y + 6, size - 12, size - 12, Blocks_Color(id));
+    if (count > 1) {
+        char buf[12];
+        snprintf(buf, sizeof(buf), "%d", count);
+        Gui_Text(buf, x + size - 16, y + size - 18, 12, WHITE);
+    }
+}
+
+/* 工作站背景覆蓋層：半透明黑＋標題＋ESC 提示 */
+static void DrawStationOverlay(const char *title)
+{
+    const int sw = GetScreenWidth();
+    const int sh = GetScreenHeight();
+    DrawRectangle(0, 0, sw, sh, (Color){ 0, 0, 0, 170 });
+    Gui_TextCenter(title, sw / 2, 40, 40, RAYWHITE);
+    Gui_TextCenter("ESC 離開", sw / 2, sh - 40, 16,
+                   (Color){ 200, 200, 200, 255 });
+}
+
+int Gui_DrawCrafting(const Backpack *bp)
+{
+    const int sw = GetScreenWidth();
+
+    DrawStationOverlay("Craft");
+
+    /* 配方列版面：2 欄 x 5 列，每列含輸入圖示與產物圖示 */
+    const int iconSize = 40;
+    const int rowH     = 52;
+    const int colGap   = 24;
+    const int panelW   = 640;
+    const int panelX   = (sw - panelW) / 2;
+    const int panelY   = 100;
+    const int colW     = (panelW - colGap) / 2;
+
+    int clickedRow = -1;
+    int n = Craft_RecipeCount();
+    for (int i = 0; i < n; i++) {
+        CraftInput inputs[CRAFT_MAX_INPUTS];
+        BlockID outId;
+        int outCount;
+        int nInputs = Craft_GetRecipe(i, inputs, CRAFT_MAX_INPUTS,
+                                      &outId, &outCount);
+        if (nInputs <= 0) continue;
+
+        int col = i % 2;
+        int row = i / 2;
+        int rx = panelX + col * (colW + colGap);
+        int ry = panelY + row * rowH;
+
+        /* 素材足夠？（決定列的可點擊性與灰顯） */
+        bool canCraft = true;
+        for (int k = 0; k < nInputs; k++)
+            if (Backpack_Count(bp, inputs[k].id) < inputs[k].count)
+                canCraft = false;
+
+        Rectangle rowRect = { (float)rx, (float)ry, (float)colW,
+                              (float)(rowH - 8) };
+        bool hover = canCraft &&
+                     CheckCollisionPointRec(GetMousePosition(), rowRect);
+        if (hover)
+            DrawRectangleRec(rowRect, (Color){ 255, 255, 255, 30 });
+
+        /* 輸入圖示列 */
+        int ix = rx;
+        for (int k = 0; k < nInputs; k++) {
+            DrawItemIcon(inputs[k].id, inputs[k].count, ix, ry + 2, iconSize);
+            ix += iconSize + 6;
+        }
+
+        /* 箭頭 */
+        int arrowX = rx + nInputs * (iconSize + 6) + 4;
+        DrawLine(arrowX, ry + iconSize / 2 + 2,
+                 arrowX + 18, ry + iconSize / 2 + 2,
+                 canCraft ? WHITE : (Color){ 120, 120, 120, 255 });
+        DrawLine(arrowX + 18, ry + iconSize / 2 + 2,
+                 arrowX + 12, ry + iconSize / 2 - 4,
+                 canCraft ? WHITE : (Color){ 120, 120, 120, 255 });
+        DrawLine(arrowX + 18, ry + iconSize / 2 + 2,
+                 arrowX + 12, ry + iconSize / 2 + 8,
+                 canCraft ? WHITE : (Color){ 120, 120, 120, 255 });
+
+        /* 產物圖示 */
+        DrawItemIcon(outId, outCount,
+                     rx + colW - iconSize - 4, ry + 2, iconSize);
+
+        /* 點擊合成（素材足夠時） */
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+            clickedRow = i;
+    }
+
+    return clickedRow;
+}
+
+int Gui_DrawFurnace(const Backpack *bp)
+{
+    const int sw = GetScreenWidth();
+
+    DrawStationOverlay("Fire");
+
+    /* 燒煉列版面：4 列，每列輸入圖示→產物圖示 */
+    const int iconSize = 40;
+    const int rowH     = 56;
+    const int panelW   = 420;
+    const int panelX   = (sw - panelW) / 2;
+    const int panelY   = 140;
+
+    int clickedRow = -1;
+    int n = Smelt_RecipeCount();
+    for (int i = 0; i < n; i++) {
+        BlockID inId, outId;
+        int inCount, outCount;
+        if (!Smelt_GetRecipe(i, &inId, &inCount, &outId, &outCount))
+            continue;
+
+        int ry = panelY + i * rowH;
+
+        /* 素材足夠＋燃料足夠？ */
+        bool canSmelt = Backpack_Count(bp, inId) >= inCount &&
+                        Backpack_Count(bp, BLOCK_COAL) >= 1;
+
+        Rectangle rowRect = { (float)panelX, (float)ry, (float)panelW,
+                              (float)(rowH - 10) };
+        bool hover = canSmelt &&
+                     CheckCollisionPointRec(GetMousePosition(), rowRect);
+        if (hover)
+            DrawRectangleRec(rowRect, (Color){ 255, 255, 255, 30 });
+
+        /* 輸入圖示 */
+        DrawItemIcon(inId, inCount, panelX + 8, ry + 2, iconSize);
+
+        /* 火焰箭頭（燒煉提示） */
+        int arrowX = panelX + 8 + iconSize + 10;
+        Color arrowC = canSmelt ? (Color){ 255, 160, 60, 255 }
+                                : (Color){ 120, 120, 120, 255 };
+        DrawLine(arrowX, ry + iconSize / 2 + 2,
+                 arrowX + 24, ry + iconSize / 2 + 2, arrowC);
+        DrawLine(arrowX + 24, ry + iconSize / 2 + 2,
+                 arrowX + 17, ry + iconSize / 2 - 5, arrowC);
+        DrawLine(arrowX + 24, ry + iconSize / 2 + 2,
+                 arrowX + 17, ry + iconSize / 2 + 9, arrowC);
+
+        /* 燃料提示（煤炭圖示） */
+        DrawItemIcon(BLOCK_COAL, Backpack_Count(bp, BLOCK_COAL),
+                     panelX + panelW - iconSize * 2 - 16, ry + 2, iconSize);
+
+        /* 產物圖示 */
+        DrawItemIcon(outId, outCount,
+                     panelX + panelW - iconSize - 8, ry + 2, iconSize);
+
+        /* 點擊燒煉（素材＋燃料足夠時） */
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+            clickedRow = i;
+    }
+
+    return clickedRow;
 }

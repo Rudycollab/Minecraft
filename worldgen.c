@@ -6,6 +6,9 @@
  *   - 中尺度雜訊平方 -> 山谷平緩、山丘突出
  *   - 海平面 y=4：低於海平面的空間填水，岸邊（含淺水）鋪沙
  *   - 樹木：僅長於草地、約 0.5% 密度（hash 決定，確定性生成）
+ *   - 洞穴：3D 雜訊挖空表層下地層（保留表層兩格）
+ *   - 礦脈：深度帶＋3D 雜訊（煤淺／鐵中／金深／鑽石最深）
+ *   - 岩漿：深層洞穴（y<=3）底部積岩漿湖
  *
  * 所有雜訊皆為純函式（只依賴座標），同一座標永遠生成相同地形，
  * 因此重複呼叫、跨 chunk 邊界、之後的存檔讀取都能保持一致。
@@ -56,6 +59,64 @@ static float FBM(float x, float z, int octaves)
 
     for (int i = 0; i < octaves; i++) {
         sum  += amp * ValueNoise(x * freq, z * freq);
+        norm += amp;
+        amp  *= 0.5f;
+        freq *= 2.0f;
+    }
+    return sum / norm;
+}
+
+/* 三維整數雜湊：洞穴／礦脈用（負座標安全、確定性） */
+static u32 Hash3D(int x, int y, int z)
+{
+    u32 n = (u32)x * 374761393u
+          + (u32)y * 668265263u
+          + (u32)z * 1013904223u;
+    n = (n ^ (n >> 13)) * 1274126177u;
+    return n ^ (n >> 16);
+}
+
+/* Value noise 3D：立方體格點雜湊 + smoothstep 三線性插值，回傳 [0,1) */
+static float ValueNoise3D(float x, float y, float z)
+{
+    int xi = (int)floorf(x);
+    int yi = (int)floorf(y);
+    int zi = (int)floorf(z);
+    float fx = x - (float)xi;
+    float fy = y - (float)yi;
+    float fz = z - (float)zi;
+
+    float u = fx * fx * (3.0f - 2.0f * fx);
+    float v = fy * fy * (3.0f - 2.0f * fy);
+    float w = fz * fz * (3.0f - 2.0f * fz);
+
+    #define CORNER(dx, dy, dz) \
+        ((float)(Hash3D(xi + (dx), yi + (dy), zi + (dz)) & 0xFFFFFF) / 16777216.0f)
+
+    float c000 = CORNER(0, 0, 0), c100 = CORNER(1, 0, 0);
+    float c010 = CORNER(0, 1, 0), c110 = CORNER(1, 1, 0);
+    float c001 = CORNER(0, 0, 1), c101 = CORNER(1, 0, 1);
+    float c011 = CORNER(0, 1, 1), c111 = CORNER(1, 1, 1);
+    #undef CORNER
+
+    float x00 = c000 + (c100 - c000) * u;
+    float x10 = c010 + (c110 - c010) * u;
+    float x01 = c001 + (c101 - c001) * u;
+    float x11 = c011 + (c111 - c011) * u;
+
+    float y0 = x00 + (x10 - x00) * v;
+    float y1 = x01 + (x11 - x01) * v;
+    return y0 + (y1 - y0) * w;
+}
+
+/* 三維 FBM：回傳 [0,1) */
+static float FBM3D(float x, float y, float z, int octaves)
+{
+    float sum = 0.0f, amp = 1.0f, norm = 0.0f;
+    float freq = 1.0f;
+
+    for (int i = 0; i < octaves; i++) {
+        sum  += amp * ValueNoise3D(x * freq, y * freq, z * freq);
         norm += amp;
         amp  *= 0.5f;
         freq *= 2.0f;
@@ -117,6 +178,54 @@ static void PlaceTree(BlockWorld *world, int x, int y, int z)
 }
 
 /* ============================================================
+ * 洞穴／礦脈／岩漿
+ * ============================================================ */
+
+/* 洞穴判定：3D FBM 超過閾值即挖空（純函式，確定性） */
+static bool IsCave(int x, int y, int z)
+{
+    float n = FBM3D((float)x * 0.07f,
+                    (float)y * 0.11f,
+                    (float)z * 0.07f, 2);
+    return n > 0.62f;
+}
+
+/* 礦脈判定：單一雜訊場＋深度帶＋閾值；回傳要置換的礦石（無則 BLOCK_AIR）。
+ * 所有礦石共用同一雜訊場，分佈形狀一致，閾值越高礦越少，
+ * 確保層級：煤（最常見）＞鐵＞金＞鑽石（最稀有）。
+ * 只作用在石頭上（呼叫端檢查）。 */
+static BlockID OreAt(int x, int y, int z, int h)
+{
+    if (y < 1 || y > h - 2) return BLOCK_AIR;
+
+    /* 單一雜訊場：所有礦石共用，閾值控制稀有度 */
+    float n = FBM3D((float)x * 0.15f + 13.7f,
+                    (float)y * 0.15f + 29.3f,
+                    (float)z * 0.15f + 47.1f, 2);
+
+    /* 鑽石：最深層、最稀有（最高閾值） */
+    if (y <= 5 && n > 0.82f) return BLOCK_DIAMOND_ORE;
+    /* 金礦：深層 */
+    if (y <= 8 && n > 0.78f) return BLOCK_GOLD_ORE;
+    /* 鐵礦：中層 */
+    if (y <= 12 && n > 0.74f) return BLOCK_IRON_ORE;
+    /* 煤礦：淺～中層、最常見（最低閾值） */
+    if (y >= 2 && n > 0.68f) return BLOCK_COAL_ORE;
+
+    return BLOCK_AIR;
+}
+
+/* 岩漿湖判定：深層洞穴（y<=3）的空氣、且下方為實心地層 → 填岩漿。
+ * 一般地形 y<=h-2 皆為實心地層，故只有被挖出的洞穴符合。 */
+static bool ShouldLava(const BlockWorld *world, int x, int y, int z, int h)
+{
+    if (y < 1 || y > 3 || y >= h - 1) return false;
+    u8 below = BlockWorld_Get(world, x, y - 1, z);
+    return below == BLOCK_STONE || below == BLOCK_DIRT ||
+           below == BLOCK_BEDROCK;
+}
+
+/* ============================================================
  * 單格生成
  * ============================================================ */
 static void GenerateColumn(BlockWorld *world, int x, int z)
@@ -134,6 +243,28 @@ static void GenerateColumn(BlockWorld *world, int x, int z)
     /* 地表：海平面＋1 以下鋪沙（沙灘／淺水），其餘草地 */
     bool beach = h <= WORLDGEN_SEA_LEVEL + 1;
     BlockWorld_Set(world, x, h, z, beach ? BLOCK_SAND : BLOCK_GRASS);
+
+    /* 洞穴：表層下兩格以內保留（y<=h-2），只挖石頭／泥土 */
+    for (int y = 1; y <= h - 2; y++) {
+        u8 id = BlockWorld_Get(world, x, y, z);
+        if ((id == BLOCK_STONE || id == BLOCK_DIRT) && IsCave(x, y, z))
+            BlockWorld_Set(world, x, y, z, BLOCK_AIR);
+    }
+
+    /* 礦脈：只置換石頭 */
+    for (int y = 1; y <= h - 2; y++) {
+        if (BlockWorld_Get(world, x, y, z) != BLOCK_STONE) continue;
+        BlockID ore = OreAt(x, y, z, h);
+        if (ore != BLOCK_AIR)
+            BlockWorld_Set(world, x, y, z, ore);
+    }
+
+    /* 岩漿：深層洞穴底部 */
+    for (int y = 1; y <= h - 2; y++) {
+        if (BlockWorld_Get(world, x, y, z) == BLOCK_AIR &&
+            ShouldLava(world, x, y, z, h))
+            BlockWorld_Set(world, x, y, z, BLOCK_LAVA);
+    }
 
     /* 水：低於海平面的空間填水 */
     if (h < WORLDGEN_SEA_LEVEL) {

@@ -37,9 +37,33 @@ typedef enum BlockID {
     BLOCK_BEEF       = 11,  /* 牛肉（牛掉落；不可放置） */
     BLOCK_PORK       = 12,  /* 豬肉（豬掉落；不可放置） */
     BLOCK_FEATHER    = 13,  /* 羽毛（雞掉落；不可放置） */
+    /* 洞穴礦物（worldgen 生成；可放置） */
+    BLOCK_COAL_ORE   = 14,  /* 煤礦（破壞掉煤炭） */
+    BLOCK_IRON_ORE   = 15,  /* 鐵礦（可放置；熔爐煉成鐵錠） */
+    BLOCK_GOLD_ORE   = 16,  /* 金礦（可放置；熔爐煉成金錠） */
+    BLOCK_DIAMOND_ORE = 17, /* 鑽石礦（破壞掉鑽石） */
+    /* 功能方塊（可放置；右鍵開啟介面） */
+    BLOCK_CRAFTING_TABLE = 18, /* 工作檯（右鍵開啟合成介面） */
+    BLOCK_FURNACE    = 19,  /* 熔爐（右鍵開啟燒煉介面） */
+    BLOCK_TORCH      = 20,  /* 火把（可放置；非 solid） */
+    /* 非方塊物品（不可放置；僅物品欄／合成／燒煉產出） */
+    BLOCK_STICK      = 21,  /* 木棒 */
+    BLOCK_COAL       = 22,  /* 煤炭（熔爐燃料） */
+    BLOCK_IRON_INGOT = 23,  /* 鐵錠 */
+    BLOCK_GOLD_INGOT = 24,  /* 金錠 */
+    BLOCK_DIAMOND    = 25,  /* 鑽石 */
+    BLOCK_COOKED_BEEF = 26, /* 烤牛肉 */
+    BLOCK_COOKED_PORK = 27, /* 烤豬肉 */
+    /* 工具物品（不可放置；選取時加快挖掘） */
+    BLOCK_WOODEN_PICKAXE = 28,
+    BLOCK_STONE_PICKAXE  = 29,
+    BLOCK_IRON_PICKAXE   = 30,
+    BLOCK_WOODEN_SHOVEL  = 31,
+    BLOCK_STONE_SHOVEL   = 32,
+    BLOCK_IRON_SHOVEL    = 33,
 } BlockID;
 
-#define BLOCK_ID_COUNT 14
+#define BLOCK_ID_COUNT 34
 
 /* 方塊屬性 */
 typedef struct BlockDef {
@@ -57,6 +81,14 @@ typedef struct BlockDef {
 const BlockDef *Blocks_GetDef(BlockID id);
 Color           Blocks_Color(BlockID id);
 const char     *Blocks_Name(BlockID id);
+
+/* 破壞方塊的掉落物：煤礦→煤炭、鑽石礦→鑽石，其餘掉自身 */
+BlockID Blocks_DropFor(BlockID id);
+
+/* 工具判定：tier 0＝非工具、1＝木、2＝石、3＝鐵 */
+int  Blocks_ToolTier(BlockID id);
+bool Blocks_IsPickaxe(BlockID id);
+bool Blocks_IsShovel(BlockID id);
 
 /* ============================================================
  * Chunk 儲存
@@ -121,5 +153,12 @@ int  Backpack_Count(const Backpack *bp, BlockID id);
 bool Backpack_Add(Backpack *bp, BlockID id);
 /* 由背包扣除一個方塊；數量不足或 ID 非法回傳 false */
 bool Backpack_Consume(Backpack *bp, BlockID id);
+
+/* ---- 合成／燒煉用批量操作 ---- */
+/* 由背包移除指定種類 count 個；數量不足時不消耗任何東西，
+ * 回傳實際移除數（0＝不足） */
+int Backpack_Remove(Backpack *bp, BlockID id, int count);
+/* 由背包加入指定種類 count 個；回傳實際加入數 */
+int Backpack_AddMany(Backpack *bp, BlockID id, int count);
 
 #endif /* BLOCKS_H */

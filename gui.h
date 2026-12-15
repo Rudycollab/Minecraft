@@ -71,4 +71,16 @@ GuiMenuResult Gui_DrawPauseMenu(void);
  */
 void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld);
 
+/* ============================================================
+ * 工作站介面（合成檯／熔爐）
+ * ============================================================ */
+
+/* 合成檯介面覆蓋層（背景已繪製世界場景＋HUD）；
+ * 回傳被點擊的配方列索引（-1 無），供 core.c 執行合成 */
+int Gui_DrawCrafting(const Backpack *bp);
+
+/* 熔爐介面覆蓋層（背景已繪製世界場景＋HUD）；
+ * 回傳被點擊的燒煉列索引（-1 無），供 core.c 執行燒煉 */
+int Gui_DrawFurnace(const Backpack *bp);
+
 #endif /* GUI_H */

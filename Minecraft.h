@@ -89,6 +89,8 @@ typedef enum GameState {
     STATE_PLAYING,
     STATE_PAUSED,
     STATE_BACKPACK,   /* 背包畫面（世界暫停，可指派快捷列） */
+    STATE_CRAFTING,   /* 工作檯合成介面（feat/craft） */
+    STATE_FURNACE,    /* 熔爐燒煉介面（feat/craft） */
     STATE_QUIT,
 } GameState;
 
