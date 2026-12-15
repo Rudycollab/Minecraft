@@ -92,26 +92,34 @@ bool Blocks_Raycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
                     float *tOut);
 
 /* ============================================================
- * 物品欄快捷列
+ * 物品欄快捷列＋背包
  *
- * 初始為空：方塊須由破壞取得（Inv_AddBlock），
- * 放置時消耗（Inv_ConsumeSelected），用畢的格子回到空狀態。
+ * 快捷列只記錄「每格指派哪種方塊」（slots[9]），不再計數；
+ * 所有方塊種類的數量統一記錄在背包（Backpack，以 BlockID 索引）。
+ * 破壞方塊／動物掉落收入背包（Backpack_Add），
+ * 放置／吃肉由背包扣除（Backpack_Consume）。
  * ============================================================ */
 #define INV_SLOT_COUNT 9
-#define INV_STACK_MAX  64   /* 單格堆疊上限 */
 
 typedef struct Inventory {
-    BlockID slots[INV_SLOT_COUNT];
-    int counts[INV_SLOT_COUNT]; /* 每格數量（0＝空格） */
+    BlockID slots[INV_SLOT_COUNT]; /* 每格指派的方塊種類（AIR＝空） */
     int selected;   /* 目前選取格 0..8 */
 } Inventory;
 
 void    Inv_Init(Inventory *inv);
 BlockID Inv_SelectedBlock(const Inventory *inv);
-int     Inv_SelectedCount(const Inventory *inv);
-/* 破壞方塊時收入物品欄：同類堆疊、否則放入第一個空格；滿則丟棄 */
-void    Inv_AddBlock(Inventory *inv, BlockID id);
-/* 消耗目前選取格一個方塊；數量歸零時格子清空 */
-void    Inv_ConsumeSelected(Inventory *inv);
+
+/* ---- 背包：各種類方塊數量的儲存區 ---- */
+typedef struct Backpack {
+    int counts[BLOCK_ID_COUNT]; /* 以 BlockID 索引；AIR 恆 0 */
+} Backpack;
+
+void Backpack_Init(Backpack *bp);
+/* 取得背包中該種類的數量（AIR／非法 ID 回 0） */
+int  Backpack_Count(const Backpack *bp, BlockID id);
+/* 背包加入一個方塊；僅接受合法非 AIR ID，回傳是否成功 */
+bool Backpack_Add(Backpack *bp, BlockID id);
+/* 由背包扣除一個方塊；數量不足或 ID 非法回傳 false */
+bool Backpack_Consume(Backpack *bp, BlockID id);
 
 #endif /* BLOCKS_H */

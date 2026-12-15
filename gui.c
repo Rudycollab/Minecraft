@@ -5,9 +5,11 @@
  *   - 字型：LoadFontEx 載入 external/fonts/ui.ttf（Noto Sans TC 子集）；
  *     相對路徑失敗時（例如從終端機啟動、工作目錄不同）改以「exe 所在
  *     目錄＋相對路徑」重試；仍失敗才退回 GetFontDefault()（豆腐字）。
- *   - HUD：快捷列、狀態列（含玩家座標）、十字準星，全部以 UI 字型繪製。
+ *   - HUD：快捷列（顯示各指派種類的背包數量）、狀態列（含玩家座標）、
+ *     十字準星，全部以 UI 字型繪製。
  *   - 選單：主選單（開始／結束）與暫停選單（繼續／存檔並離開／不存檔離開），
  *     以矩形按鈕偵測滑鼠懸停與左鍵點擊。
+ *   - 背包畫面：數量 >0 的方塊種類清單；點擊拿起、再點快捷列格子指派。
  *
  * 依賴方向：core -> gui -> blocks/player（只讀）。
  */
@@ -221,17 +223,19 @@ void Gui_DrawHud(const GuiHudData *data)
     for (int i = 0; i < INV_SLOT_COUNT; i++) {
         int x = startX + i * (slotSize + gap);
         DrawRectangle(x, barY, slotSize, slotSize, (Color){ 0, 0, 0, 150 });
-        /* 空格不繪製方塊色（物品欄初始為空，破壞後才有內容） */
-        if (data->inv->counts[i] > 0) {
+        /* 指派種類恆顯示方塊色（存量歸零也保留，僅無法放置）；
+         * 基岩不顯示 */
+        BlockID sid = data->inv->slots[i];
+        int cnt = (sid != BLOCK_AIR)
+                ? Backpack_Count(data->bp, sid) : 0;
+        if (sid != BLOCK_AIR && sid != BLOCK_BEDROCK) {
             DrawRectangle(x + 6, barY + 6, slotSize - 12, slotSize - 12,
-                          Blocks_Color(data->inv->slots[i]));
-            /* 堆疊數量（大於 1 時顯示於右下角） */
-            if (data->inv->counts[i] > 1) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "%d", data->inv->counts[i]);
-                Gui_Text(buf, x + slotSize - 16, barY + slotSize - 18, 12,
-                         WHITE);
-            }
+                          Blocks_Color(sid));
+            /* 背包數量恆顯示於右下角（含 0 與 1） */
+            char buf[12];
+            snprintf(buf, sizeof(buf), "%d", cnt);
+            Gui_Text(buf, x + slotSize - Gui_TextWidth(buf, 12) - 2,
+                     barY + slotSize - 18, 12, WHITE);
         }
         Gui_Text(TextFormat("%d", i + 1), x + 3, barY + 2, 12,
                  (Color){ 220, 220, 220, 255 });
@@ -240,9 +244,9 @@ void Gui_DrawHud(const GuiHudData *data)
                                YELLOW);
     }
 
-    /* 目前選取方塊名稱（空格不顯示） */
+    /* 目前選取方塊名稱（有指派即顯示；基岩不顯示） */
     BlockID selId = Inv_SelectedBlock(data->inv);
-    if (selId != BLOCK_AIR && Inv_SelectedCount(data->inv) > 0)
+    if (selId != BLOCK_AIR && selId != BLOCK_BEDROCK)
         Gui_Text(Blocks_Name(selId), startX, barY - 26, 18, RAYWHITE);
 
     /* ---- 狀態列 ---- */
@@ -364,4 +368,126 @@ GuiMenuResult Gui_DrawPauseMenu(void)
                    (Color){ 200, 200, 200, 255 });
 
     return GUI_MENU_NONE;
+}
+
+/* ============================================================
+ * 背包畫面（STATE_BACKPACK）
+ * ============================================================ */
+
+void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld)
+{
+    const int sw = GetScreenWidth();
+    const int sh = GetScreenHeight();
+    const bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    const Vector2 mouse = GetMousePosition();
+
+    /* 半透明覆蓋層 */
+    DrawRectangle(0, 0, sw, sh, (Color){ 0, 0, 0, 170 });
+
+    /* 標題 */
+    Gui_TextCenter("背包", sw / 2, 36, 40, RAYWHITE);
+
+    /* 狀態列：目前拿起的方塊／操作提示 */
+    if (*bpHeld >= 0) {
+        Gui_TextCenter(TextFormat("已拿起：%s    點擊快捷列格子指派",
+                                  Blocks_Name((BlockID)*bpHeld)),
+                       sw / 2, 92, 18, YELLOW);
+    } else {
+        Gui_TextCenter("點擊背包中的方塊拿起，再點擊快捷列格子指派",
+                       sw / 2, 92, 18, (Color){ 220, 220, 220, 255 });
+    }
+
+    /* ---- 方塊種類格（只顯示數量 >0 的種類；基岩不顯示） ---- */
+    int typeCount = 0;
+    for (int id = 0; id < BLOCK_ID_COUNT; id++)
+        if (id != BLOCK_AIR && id != BLOCK_BEDROCK && bp->counts[id] > 0)
+            typeCount++;
+
+    if (typeCount == 0) {
+        Gui_TextCenter("背包是空的", sw / 2, 200, 20,
+                       (Color){ 200, 200, 200, 255 });
+    } else {
+        const int cell = 64, cgap = 10, maxCols = 7;
+        const int cols = typeCount < maxCols ? typeCount : maxCols;
+        const int rowH = cell + cgap + 18;   /* 格＋名稱＋行距 */
+        const int gridW = cols * cell + (cols - 1) * cgap;
+        const int gx = (sw - gridW) / 2;
+        const int gy = 140;
+
+        int shown = 0;
+        for (int id = 0; id < BLOCK_ID_COUNT; id++) {
+            if (id == BLOCK_AIR || id == BLOCK_BEDROCK ||
+                bp->counts[id] <= 0) continue;
+            const int col = shown % cols;
+            const int row = shown / cols;
+            shown++;
+
+            Rectangle r = { (float)(gx + col * (cell + cgap)),
+                            (float)(gy + row * rowH),
+                            (float)cell, (float)cell };
+            const bool hover  = CheckCollisionPointRec(mouse, r);
+            const bool picked = (*bpHeld == id);
+
+            DrawRectangleRec(r, hover ? (Color){ 180, 180, 180, 220 }
+                                      : (Color){ 90, 90, 90, 220 });
+            DrawRectangle((int)r.x + 8, (int)r.y + 8, cell - 16, cell - 16,
+                          Blocks_Color((BlockID)id));
+            DrawRectangleLinesEx(r, 2.0f,
+                                 picked ? YELLOW
+                                        : (hover ? WHITE
+                                                 : (Color){ 200, 200, 200, 255 }));
+            /* 名稱（左下）與數量（右上） */
+            Gui_Text(Blocks_Name((BlockID)id), (int)r.x,
+                     (int)(r.y + cell + 2), 12,
+                     (Color){ 220, 220, 220, 255 });
+            char buf[12];
+            snprintf(buf, sizeof(buf), "x%d", bp->counts[id]);
+            Gui_Text(buf, (int)(r.x + cell - Gui_TextWidth(buf, 12) - 2),
+                     (int)r.y + 2, 12, WHITE);
+
+            /* 點擊：拿起（再點同一格取消） */
+            if (hover && clicked)
+                *bpHeld = picked ? -1 : id;
+        }
+    }
+
+    /* ---- 快捷列（拿起方塊時點擊格子完成指派） ---- */
+    const int hSize = 52, hgap = 6;
+    const int hTotal = INV_SLOT_COUNT * hSize + (INV_SLOT_COUNT - 1) * hgap;
+    const int hx = (sw - hTotal) / 2;
+    const int hy = sh - 150;
+    for (int i = 0; i < INV_SLOT_COUNT; i++) {
+        Rectangle r = { (float)(hx + i * (hSize + hgap)), (float)hy,
+                        (float)hSize, (float)hSize };
+        const bool hover = CheckCollisionPointRec(mouse, r);
+
+        DrawRectangleRec(r, hover ? (Color){ 180, 180, 180, 220 }
+                                  : (Color){ 90, 90, 90, 220 });
+        DrawRectangleLinesEx(r, 2.0f,
+                             hover ? WHITE : (Color){ 200, 200, 200, 255 });
+        BlockID sid = inv->slots[i];
+        /* 指派種類恆顯示（存量歸零也保留）；基岩不顯示 */
+        if (sid != BLOCK_AIR && sid != BLOCK_BEDROCK) {
+            DrawRectangle((int)r.x + 8, (int)r.y + 8, hSize - 16, hSize - 16,
+                          Blocks_Color(sid));
+            /* 背包數量恆顯示於右下角（含 0 與 1） */
+            int cnt = Backpack_Count(bp, sid);
+            char cbuf[12];
+            snprintf(cbuf, sizeof(cbuf), "%d", cnt);
+            Gui_Text(cbuf, (int)r.x + hSize - Gui_TextWidth(cbuf, 12) - 2,
+                     (int)r.y + hSize - 18, 12, WHITE);
+        }
+        Gui_Text(TextFormat("%d", i + 1), (int)r.x + 3, (int)r.y + 2, 12,
+                 (Color){ 220, 220, 220, 255 });
+
+        /* 點擊：指派持有的方塊並清除拿起 */
+        if (hover && clicked && *bpHeld >= 0) {
+            inv->slots[i] = (BlockID)*bpHeld;
+            *bpHeld = -1;
+        }
+    }
+
+    /* 底部提示 */
+    Gui_TextCenter("B 或 ESC 關閉", sw / 2, sh - 60, 16,
+                   (Color){ 200, 200, 200, 255 });
 }

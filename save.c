@@ -2,13 +2,16 @@
  * save.c - 存檔／讀檔實作（feat/save-load）
  *
  * 實作要點：
- *   - 存檔內容：玩家位置／視角、物品欄、動物、方塊差異（delta）
+ *   - 存檔內容：玩家位置／視角、物品欄、背包計數、動物、
+ *     方塊差異（delta）
  *   - 方塊差異偵測：以 worldgen 重生成參考世界，逐格比對，
  *     只記錄與生成結果不同的方塊（玩家破壞／放置）
  *   - 載入：呼叫端先 WorldGen_Generate 重建地形，本函數再套(player)delta
- *   - 二進位格式：magic + version + 玩家 + 物品欄（方塊 ID＋數量）
- *     + delta 清單 + 動物清單（平台皆小端序，直接fwrite/fread基本型別）；
- *     v1 舊存檔（無數量欄）載入時自動移轉；v1/v2 無動物資料
+ *   - 二進位格式：magic + version + 玩家 + 物品欄（指派種類）
+ *     + 背包計數 + delta 清單 + 動物清單（平台皆小端序，直接
+ *     fwrite/fread基本型別）；v1/v2 舊存檔（無數量欄）載入時
+ *     自動移轉；v1/v2 無動物資料；v1/v2/v3 無背包（移轉：
+ *     快捷列各格數量計入背包）
  */
 #include "save.h"
 #include "worldgen.h"
@@ -23,6 +26,8 @@
 #define SAVE_MAX_COORD    ((MC_WORLD_RADIUS + 2) * MC_CHUNK_SIZE)  /* 座標合法範圍 */
 #define SAVE_MAX_PITCH    89.0f        /* 俯仰角上限（度，與 player.c 一致） */
 #define SAVE_MAX_TIMER    60.0f        /* 計時器欄位防呆上限（秒） */
+#define SAVE_MIGRATE_MAX  64           /* v2/v3 每格數量移轉入背包的上限
+                                        *（沿用舊 INV_STACK_MAX） */
 
 /* ============================================================
  * 存檔
@@ -38,9 +43,10 @@ bool Save_Game(const char *path,
                const BlockWorld *world,
                const Player *player,
                const Inventory *inv,
+               const Backpack *bp,
                const MobSystem *mobs)
 {
-    if (!path || !world || !player || !inv) return false;
+    if (!path || !world || !player || !inv || !bp) return false;
 
     int chunkCount = BlockWorld_ChunkCount(world);
     if (chunkCount <= 0) return false;
@@ -124,17 +130,19 @@ bool Save_Game(const char *path,
     ok = ok && WritePrimitive(&yaw, sizeof(yaw), f);
     ok = ok && WritePrimitive(&pitch, sizeof(pitch), f);
 
-    /* 物品欄：9 格方塊 ID ＋ 每格數量 ＋ 選取格（v2） */
+    /* 物品欄：9 格指派種類＋選取格（v2 起有數量、v4 起數量移入背包） */
     u8 slots[INV_SLOT_COUNT];
     for (int i = 0; i < INV_SLOT_COUNT; i++)
         slots[i] = (u8)inv->slots[i];
     ok = ok && WritePrimitive(slots, sizeof(slots), f);
-    i32 counts[INV_SLOT_COUNT];
-    for (int i = 0; i < INV_SLOT_COUNT; i++)
-        counts[i] = inv->counts[i];
-    ok = ok && WritePrimitive(counts, sizeof(counts), f);
     i32 selected = inv->selected;
     ok = ok && WritePrimitive(&selected, sizeof(selected), f);
+
+    /* 背包計數（v4）：以 BlockID 索引的固定陣列 */
+    i32 bpCounts[BLOCK_ID_COUNT];
+    for (int i = 0; i < BLOCK_ID_COUNT; i++)
+        bpCounts[i] = bp->counts[i];
+    ok = ok && WritePrimitive(bpCounts, sizeof(bpCounts), f);
 
     /* 方塊差異 */
     u32 dc = (u32)deltaCount;
@@ -182,11 +190,15 @@ bool Save_Game(const char *path,
         remove(tmpPath);
         return false;
     }
-    /* 原子置換：成功時舊存檔被完整新存檔取代；
-     * rename 失敗（跨磁碟／權限）時移除暫檔、保留舊存檔 */
+    /* 原子置換：成功時舊存檔被完整新存檔取代。
+     * 注意：Windows CRT 的 rename() 「不覆」已存在目標檔（直接回 -1），
+     * 與 POSIX 語義不同；故先試 rename，失敗時先刪舊檔再 retry。
+     * 仍失敗（跨磁碟／權限）時移除暫檔、回報錯誤 */
     if (rename(tmpPath, path) != 0) {
-        remove(tmpPath);
-        return false;
+        if (remove(path) != 0 || rename(tmpPath, path) != 0) {
+            remove(tmpPath);
+            return false;
+        }
     }
     return true;
 }
@@ -205,10 +217,11 @@ bool Load_Game(const char *path,
                BlockWorld *world,
                Player *player,
                Inventory *inv,
+               Backpack *bp,
                MobSystem *mobs,
                bool *mobsLoaded)
 {
-    if (!path || !world || !player || !inv) return false;
+    if (!path || !world || !player || !inv || !bp) return false;
     if (mobsLoaded) *mobsLoaded = false;
 
     FILE *f = fopen(path, "rb");
@@ -218,9 +231,8 @@ bool Load_Game(const char *path,
     u32 magic = 0, ver = 0;
     ok = ok && ReadPrimitive(&magic, sizeof(magic), f);
     ok = ok && ReadPrimitive(&ver, sizeof(ver), f);
-    if (!ok || magic != SAVE_MAGIC ||
-        (ver != 1u && ver != 2u && ver != SAVE_VERSION)) {
-        /* v1/v2 舊存檔可移轉（無動物資料） */
+    if (!ok || magic != SAVE_MAGIC || ver < 1u || ver > SAVE_VERSION) {
+        /* v1/v2/v3 舊存檔可移轉（v1/v2 無動物、v1~v3 無背包） */
         fclose(f);
         return false;
     }
@@ -247,31 +259,57 @@ bool Load_Game(const char *path,
         player->bobAmp   = 0.0f;
     }
 
-    /* 物品欄（v2：方塊 ID＋數量；v1 舊格式：僅 ID，非空格數量視為 1） */
+    /* 物品欄＋背包：
+     *   v1：僅方塊 ID（非空格數量視為 1）
+     *   v2/v3：方塊 ID＋每格數量（移轉時數量計入背包）
+     *   v4：僅指派種類，數量在後面的背包區段 */
     u8 slots[INV_SLOT_COUNT];
-    i32 counts[INV_SLOT_COUNT];
     i32 selected = 0;
-    if (ver == 1u) {
-        ok = ok && ReadPrimitive(slots, sizeof(slots), f);
-        ok = ok && ReadPrimitive(&selected, sizeof(selected), f);
-        for (int i = 0; i < INV_SLOT_COUNT; i++)
-            counts[i] = (slots[i] != BLOCK_AIR) ? 1 : 0;
-    } else {
-        ok = ok && ReadPrimitive(slots, sizeof(slots), f);
+    Backpack_Init(bp);
+    ok = ok && ReadPrimitive(slots, sizeof(slots), f);
+    if (ver != 1u && ver != SAVE_VERSION) {
+        /* v2/v3：每格數量 → 移轉入背包 */
+        i32 counts[INV_SLOT_COUNT];
         ok = ok && ReadPrimitive(counts, sizeof(counts), f);
         ok = ok && ReadPrimitive(&selected, sizeof(selected), f);
+        if (ok) {
+            for (int i = 0; i < INV_SLOT_COUNT; i++) {
+                i32 c = counts[i];
+                if (c < 0) c = 0;
+                if (c > SAVE_MIGRATE_MAX) c = SAVE_MIGRATE_MAX;
+                if (c <= 0) {
+                    slots[i] = BLOCK_AIR;   /* 空格（舊格式語義） */
+                } else if (slots[i] < BLOCK_ID_COUNT) {
+                    bp->counts[slots[i]] += c;
+                }
+            }
+        }
+    } else {
+        ok = ok && ReadPrimitive(&selected, sizeof(selected), f);
+        if (ok && ver == 1u) {
+            /* v1 移轉：非空格數量視為 1 */
+            for (int i = 0; i < INV_SLOT_COUNT; i++)
+                if (slots[i] != BLOCK_AIR && slots[i] < BLOCK_ID_COUNT)
+                    bp->counts[slots[i]]++;
+        }
     }
     if (ok) {
-        for (int i = 0; i < INV_SLOT_COUNT; i++) {
+        for (int i = 0; i < INV_SLOT_COUNT; i++)
             inv->slots[i] = (slots[i] < BLOCK_ID_COUNT)
                           ? (BlockID)slots[i] : BLOCK_AIR;
-            inv->counts[i] = (counts[i] < 0) ? 0
-                           : (counts[i] > INV_STACK_MAX) ? INV_STACK_MAX
-                                                         : counts[i];
-            if (inv->counts[i] == 0) inv->slots[i] = BLOCK_AIR;
-        }
         inv->selected = (selected >= 0 && selected < INV_SLOT_COUNT)
                       ? selected : 0;
+    }
+
+    /* 背包計數（v4）：以 BlockID 索引；負值夾 0、AIR 恆 0 */
+    if (ok && ver == SAVE_VERSION) {
+        i32 bpCounts[BLOCK_ID_COUNT];
+        ok = ok && ReadPrimitive(bpCounts, sizeof(bpCounts), f);
+        if (ok) {
+            for (int i = 0; i < BLOCK_ID_COUNT; i++)
+                bp->counts[i] = (bpCounts[i] < 0) ? 0 : bpCounts[i];
+            bp->counts[BLOCK_AIR] = 0;
+        }
     }
 
     /* 方塊差異：筆數上限＋座標／高度／ID 驗證，

@@ -121,15 +121,15 @@ Vector3 Player_Dir(const Player *p)
     };
 }
 
-bool Player_EatMeat(Player *p, Inventory *inv)
+bool Player_EatMeat(Player *p, const Inventory *inv, Backpack *bp)
 {
-    if (!p || !inv) return false;
+    if (!p || !inv || !bp) return false;
 
     BlockID sel = Inv_SelectedBlock(inv);
     if (sel != BLOCK_BEEF && sel != BLOCK_PORK) return false;
-    if (Inv_SelectedCount(inv) <= 0) return false;
+    if (Backpack_Count(bp, sel) <= 0) return false;
 
-    Inv_ConsumeSelected(inv);
+    Backpack_Consume(bp, sel);
     p->speedTimer = MC_EAT_BOOST_TIME;   /* 重吃重新計時（不疊加） */
     return true;
 }

@@ -8,7 +8,7 @@
  *   - 漫遊 AI：定時隨機換向行走，Physics_Update 復用玩家物理
  *   - 環境叫聲：不定時播放所屬動物叫聲（僅玩家附近 audible）
  *   - 互動：右鍵餵食（叫聲＋愛心粒子）；射線選取供 core 判斷目標
- *   - 戰鬥：受擊扣血（紅閃反饋）、死亡移除並掉落物品入物品欄
+ *   - 戰鬥：受擊扣血（紅閃反饋）、死亡移除並掉落物品入背包
  *
  * 依賴方向：core -> mobs -> physics/audio/blocks。
  */
@@ -96,17 +96,17 @@ void Mobs_Feed(MobSystem *sys, int index);
 /*
  * 傷害指定動物：扣血＋紅閃＋叫聲；生命歸零時死亡。
  * 死亡時將該動物自系統移除（與最後一隻交換，呼叫端索引因此失效，
- * 須重新射線選取）並把掉落物收入物品欄（inv 可為 NULL＝丟棄）。
+ * 須重新射線選取）並把掉落物收入背包（bp 可為 NULL＝丟棄）。
  */
-void Mobs_Damage(MobSystem *sys, int index, float dmg, Inventory *inv);
+void Mobs_Damage(MobSystem *sys, int index, float dmg, Backpack *bp);
 
 /* 直接終結指定動物（與傷害致死相同流程：移除＋掉落） */
-void Mobs_Kill(MobSystem *sys, int index, Inventory *inv);
+void Mobs_Kill(MobSystem *sys, int index, Backpack *bp);
 
 /* 取得指定動物生命比例 0..1（HUD 血條用）；索引無效回 0 */
 float Mobs_HealthFrac(const MobSystem *sys, int index);
 
 /* 箭矢命中動物：等同近戰傷害（可能致死並掉落） */
-void Mobs_HitByArrow(MobSystem *sys, int index, float dmg, Inventory *inv);
+void Mobs_HitByArrow(MobSystem *sys, int index, float dmg, Backpack *bp);
 
 #endif /* MOBS_H */

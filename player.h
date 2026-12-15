@@ -43,11 +43,12 @@ void Player_Init(Player *p, float x, float y, float z, float yaw, float pitch);
 void Player_Update(Player *p, const BlockWorld *world, float dt);
 
 /*
- * 吃肉：目前選取格為牛肉／豬肉且數量 > 0 時，消耗一個並獲得跑速
- * 加成（MC_EAT_BOOST_TIME 秒、倍率 MC_EAT_BOOST_MULT；重吃重新計時）。
- * 成功回傳 true；非肉類、數量不足或參數為 NULL 時不消耗、回傳 false。
+ * 吃肉：目前選取格為牛肉／豬肉且背包數量 > 0 時，由背包消耗一個
+ * 並獲得跑速加成（MC_EAT_BOOST_TIME 秒、倍率 MC_EAT_BOOST_MULT；
+ * 重吃重新計時）。成功回傳 true；非肉類、數量不足或參數為 NULL
+ * 時不消耗、回傳 false。
  */
-bool Player_EatMeat(Player *p, Inventory *inv);
+bool Player_EatMeat(Player *p, const Inventory *inv, Backpack *bp);
 
 /* 視角方向單位向量（yaw/pitch -> 向量） */
 Vector3 Player_Dir(const Player *p);

@@ -10,8 +10,9 @@
  *
  * 註：玩家控制已模組化（player.c，feat/player：視角、行走、疾跑、
  * 跳躍、頭部搖晃）；物理核心在 physics.c（feat/physics）。
- * HUD／快捷列／準星、主選單與暫停選單在 gui.c（feat/gui）；
- * 啟動後先進主選單，ESC 於遊戲中切換暫停選單。
+ * HUD／快捷列／準星、主選單、暫停選單與背包畫面在 gui.c（feat/gui）；
+ * 啟動後先進主選單，ESC 於遊戲中切換暫停選單，B 開啟背包畫面
+ * （世界暫停；自背包選取方塊種類指派至快捷列格）。
  * 地形生成已接入（worldgen.c，feat/world-gen）；
  * chunk mesh 繪製已接入（rendering.c，feat/rendering）。
  * 存檔／讀檔已接入（save.c，feat/save-load）：啟動時自動載入、
@@ -88,6 +89,9 @@ typedef struct Game {
     float       knifeCd;       /* 近戰冷卻剩餘秒數 */
     Arrow       arrows[ARROW_MAX]; /* 飛行中箭矢 */
     int         arrowCount;    /* 目前箭矢數量 */
+
+    Backpack    bp;            /* 背包（儲存所有方塊種類與數量，BlockID 索引） */
+    int         bpHeld;        /* 背包畫面目前拿起的方塊 ID（-1＝未拿起） */
 } Game;
 
 /* ============================================================
@@ -134,6 +138,10 @@ static bool InitGame(Game *game)
     game->knifeCd = 0.0f;
     game->arrowCount = 0;
 
+    /* 背包：初始為空（所有種類數量 0）；bpHeld＝未拿起 */
+    Backpack_Init(&game->bp);
+    game->bpHeld = -1;
+
     game->world = BlockWorld_Create();
     game->fluid = Fluid_Create();
     game->falling = Falling_Create();
@@ -153,11 +161,12 @@ static bool InitGame(Game *game)
     WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
                       -MC_WORLD_RADIUS, MC_WORLD_RADIUS);
 
-    /* 存檔讀取（feat/save-load）：有存檔檔還原玩家／物品欄／方塊差異／
-     * 動物；失敗（無檔案或損毀）時重生成地形還原全新世界，再走預設初始化 */
+    /* 存檔讀取（feat/save-load）：有存檔檔還原玩家／物品欄／背包／
+     * 方塊差異／動物；失敗（無檔案或損毀）時重生成地形還原全新世界，
+     * 再走預設初始化 */
     bool mobsLoaded = false;
     if (Load_Game(SAVE_FILE, game->world, &game->player, &game->inv,
-                  &game->mobs, &mobsLoaded)) {
+                  &game->bp, &game->mobs, &mobsLoaded)) {
         TraceLog(LOG_INFO, "已載入存檔：%s", SAVE_FILE);
     } else {
         WorldGen_Generate(game->world, -MC_WORLD_RADIUS, MC_WORLD_RADIUS,
@@ -198,7 +207,7 @@ static void ShutdownGame(Game *game, bool doSave)
      * 暫停選單「不存檔離開」時跳過，其餘（關閉視窗／選單離開）皆存 */
     if (doSave) {
         if (Save_Game(SAVE_FILE, game->world, &game->player, &game->inv,
-                      &game->mobs))
+                      &game->bp, &game->mobs))
             TraceLog(LOG_INFO, "已儲存：%s", SAVE_FILE);
         else
             TraceLog(LOG_WARNING, "存檔失敗：%s", SAVE_FILE);
@@ -331,7 +340,7 @@ static void UpdateBlockInteraction(Game *game)
                 if (game->mineFrac > 1.0f) game->mineFrac = 1.0f;
 
                 if (game->mineProgress >= def->hardness) {
-                    /* 破壞完成：移除方塊＋收入物品欄＋音效，重設進度 */
+                    /* 破壞完成：移除方塊＋收入背包＋音效，重設進度 */
                     BlockWorld_Set(game->world,
                                    game->hitBlock.x, game->hitBlock.y,
                                    game->hitBlock.z, BLOCK_AIR);
@@ -339,7 +348,7 @@ static void UpdateBlockInteraction(Game *game)
                                         game->hitBlock.x, game->hitBlock.z);
                     Fluid_Notify(game->fluid, game->world,
                                  game->hitBlock.x, game->hitBlock.y, game->hitBlock.z);
-                    Inv_AddBlock(&game->inv, id);
+                    Backpack_Add(&game->bp, id);
                     Audio_PlayBreak(id);
                     /* 重力（fix/falling-physics）：檢查被挖格 6 相鄰格群組 */
                     Falling_Notice(game->falling, game->world,
@@ -367,7 +376,7 @@ static void UpdateBlockInteraction(Game *game)
         if (game->mobTarget >= 0 &&
             IsMouseButtonDown(MOUSE_BUTTON_LEFT) &&
             game->knifeCd <= 0.0f) {
-            Mobs_Damage(&game->mobs, game->mobTarget, KNIFE_DMG, &game->inv);
+            Mobs_Damage(&game->mobs, game->mobTarget, KNIFE_DMG, &game->bp);
             game->knifeCd = KNIFE_CD;
             game->mobTarget = -1;   /* 動物可能已死亡移除，索引失效 */
         }
@@ -388,7 +397,7 @@ static void UpdateBlockInteraction(Game *game)
 
     /* ---- 右鍵 ---- */
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
-        /* 水桶：取水優先（移除水方塊＋收入物品欄＋喚醒流體） */
+        /* 水桶：取水優先（移除水方塊＋收入背包＋喚醒流體） */
         if (game->tool == TOOL_BUCKET && game->waterHit) {
             BlockWorld_Set(game->world,
                            game->waterTarget.x, game->waterTarget.y,
@@ -398,7 +407,7 @@ static void UpdateBlockInteraction(Game *game)
             Fluid_Notify(game->fluid, game->world,
                          game->waterTarget.x, game->waterTarget.y,
                          game->waterTarget.z);
-            Inv_AddBlock(&game->inv, BLOCK_WATER);
+            Backpack_Add(&game->bp, BLOCK_WATER);
             Audio_PlayPlace(BLOCK_WATER);
             return;
         }
@@ -415,16 +424,16 @@ static void UpdateBlockInteraction(Game *game)
 
         /* 吃肉：手持牛肉／豬肉右鍵消耗一個並獲得跑速加成
          *（不需對準方塊；優先於放置、低於餵食） */
-        if (Player_EatMeat(&game->player, &game->inv)) {
+        if (Player_EatMeat(&game->player, &game->inv, &game->bp)) {
             Audio_PlayEat();
             return;
         }
 
         if (!game->hasHit) return;
 
-        /* 選取格必須有方塊才能放置（物品欄初始為空，需先破壞收集） */
+        /* 選取格必須有方塊才能放置，且背包須有該種類存量 */
         BlockID placeId = Inv_SelectedBlock(&game->inv);
-        if (placeId == BLOCK_AIR || Inv_SelectedCount(&game->inv) <= 0)
+        if (placeId == BLOCK_AIR || Backpack_Count(&game->bp, placeId) <= 0)
             return;
         /* 非放置性物品（肉／羽毛等掉落物）不能放置；水可放置為源頭，由流體模擬接管流動 */
         if (!Blocks_GetDef(placeId)->placeable)
@@ -445,7 +454,9 @@ static void UpdateBlockInteraction(Game *game)
             Rendering_MarkDirty(game->renderer, target.x, target.z);
             Fluid_Notify(game->fluid, game->world,
                          target.x, target.y, target.z);
-            Inv_ConsumeSelected(&game->inv);   /* 放置消耗一個方塊 */
+            /* 放置消耗背包一個方塊；存量歸零時格子仍保留顯示該方塊，
+             * 僅在存量為 0 時無法放置（見上方存量檢查） */
+            Backpack_Consume(&game->bp, placeId);
             Audio_PlayPlace(placeId);   /* 音效（feat/audio） */
             /* 重力（fix/falling-physics）：檢查放置格本身群組 */
             Falling_Notice(game->falling, game->world,
@@ -501,7 +512,7 @@ static void UpdateArrows(Game *game, float dt)
             int mob = Mobs_Raycast(&game->mobs, oldPos, dir,
                                    travel + 0.1f, &mobT);
             if (mob >= 0 && (!blockHit || mobT < blockT)) {
-                Mobs_HitByArrow(&game->mobs, mob, ARROW_DMG, &game->inv);
+                Mobs_HitByArrow(&game->mobs, mob, ARROW_DMG, &game->bp);
                 a->life = 0.0f;
             }
         }
@@ -605,6 +616,12 @@ static void UpdatePlaying(Game *game, float dt)
 
     /* ESC 暫停（feat/gui：暫停選單） */
     if (IsKeyPressed(KEY_ESCAPE)) game->state = STATE_PAUSED;
+
+    /* B 開啟背包畫面（世界暫停；feat/gui） */
+    if (game->state == STATE_PLAYING && IsKeyPressed(KEY_B)) {
+        game->state = STATE_BACKPACK;
+        game->bpHeld = -1;
+    }
 }
 
 static void UpdateGame(Game *game, float dt)
@@ -619,6 +636,13 @@ static void UpdateGame(Game *game, float dt)
         case STATE_PAUSED:
             /* ESC 繼續（feat/gui：選單按鈕於繪製階段處理） */
             if (IsKeyPressed(KEY_ESCAPE)) EnterPlaying(game);
+            break;
+        case STATE_BACKPACK:
+            /* 背包畫面（世界暫停）：B 或 ESC 關閉並回到遊戲 */
+            if (IsKeyPressed(KEY_B) || IsKeyPressed(KEY_ESCAPE)) {
+                game->state = STATE_PLAYING;
+                game->bpHeld = -1;   /* 丟棄目前拿起的方塊 */
+            }
             break;
         case STATE_MENU:
             /* 主選單 ESC 直接離開（與點「結束遊戲」相同） */
@@ -771,6 +795,7 @@ static void DrawHudOverlay(const Game *game)
 {
     const GuiHudData hud = {
         .inv    = &game->inv,
+        .bp     = &game->bp,
         .player = &game->player,
         .fps    = GetFPS(),
         /* 破壞進度 0..1；-1 表示未在破壞（HUD 不顯示時間條） */
@@ -808,6 +833,12 @@ static void DrawGame(Game *game)
             }
             break;
         }
+        case STATE_BACKPACK:
+            DrawPlaying(game);
+            DrawHudOverlay(game);
+            /* 背包畫面（feat/gui）：點擊拿起／指派於此幀處理 */
+            Gui_DrawBackpack(&game->bp, &game->inv, &game->bpHeld);
+            break;
         case STATE_MENU: {
             DrawPlaying(game);
             /* 主選單（feat/gui） */

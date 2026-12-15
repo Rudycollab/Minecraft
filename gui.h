@@ -6,6 +6,7 @@
  *   - HUD：快捷列＋狀態列＋十字準星（自 core.c 移入）
  *   - 主選單（STATE_MENU）：開始遊戲／結束遊戲＋操作說明
  *   - 暫停選單（STATE_PAUSED）：繼續／存檔並離開／不存檔離開
+ *   - 背包畫面（STATE_BACKPACK）：方塊種類清單＋快捷列指派
  *
  * 依賴方向：core -> gui -> blocks/player（只讀資料，不觸碰遊戲邏輯）。
  */
@@ -30,7 +31,8 @@ void Gui_UnloadFont(void);
  * ============================================================ */
 
 typedef struct GuiHudData {
-    const Inventory *inv;    /* 快捷列物品欄 */
+    const Inventory *inv;    /* 快捷列物品欄（指派種類） */
+    const Backpack  *bp;     /* 背包（快捷列顯示各指派種類的數量） */
     const Player    *player; /* 玩家（狀態列顯示座標） */
     int fps;
     float mineProgress;     /* 破壞進度 0..1；<0 表示未在破壞 */
@@ -55,5 +57,18 @@ GuiMenuResult Gui_DrawMainMenu(void);
 
 /* 暫停選單覆蓋層（背景已繪製世界場景＋HUD）；回傳玩家選擇 */
 GuiMenuResult Gui_DrawPauseMenu(void);
+
+/* ============================================================
+ * 背包畫面（STATE_BACKPACK）
+ * ============================================================ */
+
+/*
+ * 背包畫面覆蓋層（背景已繪製世界場景＋HUD）。
+ * 操作：點擊背包中的方塊種類 → 拿起（高亮顯示）；
+ *       再點擊下方快捷列任一格 → 指派該格並清除拿起。
+ * bpHeld 為目前拿起中的方塊 ID（-1＝未拿起），函數會就地更新。
+ * 關閉按鍵（B／ESC）由 core.c 處理，本函數只負責繪製與指派。
+ */
+void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld);
 
 #endif /* GUI_H */

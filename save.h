@@ -26,8 +26,10 @@
  * v2：物品欄＋每格數量（收集制；載入 v1 時自動移轉，
  *     非空格數量視為 1）
  * v3：＋動物持久化（型別／位置／面朝／生命／行走狀態；
- *     載入 v1/v2 時無動物資料，呼叫端須自行 Mobs_Init） */
-#define SAVE_VERSION 3u
+ *     載入 v1/v2 時無動物資料，呼叫端須自行 Mobs_Init）
+ * v4：＋背包計數（以 BlockID 索引的數量陣列）；快捷列僅存
+ *     指派種類。載入 v1/v2/v3 時自動移轉：各格數量計入背包 */
+#define SAVE_VERSION 4u
 
 /*
  * 儲存遊戲狀態至 path。
@@ -38,20 +40,22 @@ bool Save_Game(const char *path,
                const BlockWorld *world,
                const Player *player,
                const Inventory *inv,
+               const Backpack *bp,
                const MobSystem *mobs);
 
 /*
  * 從 path 載入遊戲狀態。
  * 呼叫端須先建立世界並生成地形（WorldGen_Generate），
- * 本函數在其上套(player)方塊差異、還原玩家、物品欄與動物。
+ * 本函數在其上套(player)方塊差異、還原玩家、物品欄、背包與動物。
  * mobs 可為 NULL（不還原動物）；mobsLoaded 可為 NULL，
- * 非 NULL 時寫入「檔案是否含動物資料」（v3 存檔且成功讀取）。
+ * 非 NULL 時寫入「檔案是否含動物資料」（v3 以上存檔且成功讀取）。
  * 回傳 true 成功；false 檔案不存在或格式錯誤（呼叫端保持原始狀態）。
  */
 bool Load_Game(const char *path,
                BlockWorld *world,
                Player *player,
                Inventory *inv,
+               Backpack *bp,
                MobSystem *mobs,
                bool *mobsLoaded);
 

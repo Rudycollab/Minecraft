@@ -658,7 +658,7 @@ void Mobs_Feed(MobSystem *sys, int index)
     Audio_PlayAnimal(mobTraits[m->type].sound);
 }
 
-void Mobs_Damage(MobSystem *sys, int index, float dmg, Inventory *inv)
+void Mobs_Damage(MobSystem *sys, int index, float dmg, Backpack *bp)
 {
     if (index < 0 || index >= sys->count) return;
     Mob *m = &sys->mobs[index];
@@ -669,19 +669,19 @@ void Mobs_Damage(MobSystem *sys, int index, float dmg, Inventory *inv)
     Audio_PlayAnimal(tr->sound);   /* 痛叫（與餵食同叫聲） */
 
     if (m->health <= 0.0f)
-        Mobs_Kill(sys, index, inv);
+        Mobs_Kill(sys, index, bp);
 }
 
-void Mobs_Kill(MobSystem *sys, int index, Inventory *inv)
+void Mobs_Kill(MobSystem *sys, int index, Backpack *bp)
 {
     if (index < 0 || index >= sys->count) return;
     Mob *m = &sys->mobs[index];
     const MobTraits *tr = &mobTraits[m->type];
 
-    /* 掉落物收入物品欄（inv 為 NULL 時丟棄） */
-    if (inv && tr->drop != BLOCK_AIR) {
+    /* 掉落物收入背包（bp 為 NULL 時丟棄） */
+    if (bp && tr->drop != BLOCK_AIR) {
         for (int k = 0; k < tr->dropCount; k++)
-            Inv_AddBlock(inv, tr->drop);
+            Backpack_Add(bp, tr->drop);
     }
 
     /* 移除：與最後一隻交換再縮減計數（呼叫端索引因此失效） */
@@ -698,7 +698,7 @@ float Mobs_HealthFrac(const MobSystem *sys, int index)
     return fminf(1.0f, m->health / max);
 }
 
-void Mobs_HitByArrow(MobSystem *sys, int index, float dmg, Inventory *inv)
+void Mobs_HitByArrow(MobSystem *sys, int index, float dmg, Backpack *bp)
 {
-    Mobs_Damage(sys, index, dmg, inv);
+    Mobs_Damage(sys, index, dmg, bp);
 }
