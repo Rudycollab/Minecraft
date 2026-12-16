@@ -116,6 +116,49 @@ static void Gui_TextCenter(const char *text, int cx, int y, int size, Color colo
     Gui_Text(text, cx - Gui_TextWidth(text, size) / 2, y, size, color);
 }
 
+/* 方塊／物品的中文名（HUD、背包、合成選單標籤共用；
+ * 涵蓋全部 BlockID，未知 ID 回傳 NULL） */
+static const char *ItemLabel(BlockID id)
+{
+    switch (id) {
+    case BLOCK_AIR:            return "空氣";
+    case BLOCK_STONE:          return "石頭";
+    case BLOCK_GRASS:          return "草地";
+    case BLOCK_DIRT:           return "泥土";
+    case BLOCK_SAND:           return "沙子";
+    case BLOCK_WOOD:           return "木頭";
+    case BLOCK_LEAVES:         return "樹葉";
+    case BLOCK_WATER:          return "水";
+    case BLOCK_LAVA:           return "岩漿";
+    case BLOCK_BEDROCK:        return "基岩";
+    case BLOCK_WOOL:           return "羊毛";
+    case BLOCK_BEEF:           return "牛肉";
+    case BLOCK_PORK:           return "豬肉";
+    case BLOCK_FEATHER:        return "羽毛";
+    case BLOCK_COAL_ORE:       return "煤礦";
+    case BLOCK_IRON_ORE:       return "鐵礦";
+    case BLOCK_GOLD_ORE:       return "金礦";
+    case BLOCK_DIAMOND_ORE:    return "鑽石礦";
+    case BLOCK_CRAFTING_TABLE: return "工作檯";
+    case BLOCK_FURNACE:        return "熔爐";
+    case BLOCK_TORCH:          return "火把";
+    case BLOCK_STICK:          return "木棒";
+    case BLOCK_COAL:           return "煤炭";
+    case BLOCK_IRON_INGOT:     return "鐵錠";
+    case BLOCK_GOLD_INGOT:     return "金錠";
+    case BLOCK_DIAMOND:        return "鑽石";
+    case BLOCK_COOKED_BEEF:    return "烤牛肉";
+    case BLOCK_COOKED_PORK:    return "烤豬肉";
+    case BLOCK_WOODEN_PICKAXE: return "木鎬";
+    case BLOCK_STONE_PICKAXE:  return "石鎬";
+    case BLOCK_IRON_PICKAXE:   return "鐵鎬";
+    case BLOCK_WOODEN_SHOVEL:  return "木鏟";
+    case BLOCK_STONE_SHOVEL:   return "石鏟";
+    case BLOCK_IRON_SHOVEL:    return "鐵鏟";
+    default:                   return NULL;
+    }
+}
+
 /* ============================================================
  * 按鈕
  * ============================================================ */
@@ -248,7 +291,7 @@ void Gui_DrawHud(const GuiHudData *data)
     /* 目前選取方塊名稱（有指派即顯示；基岩不顯示） */
     BlockID selId = Inv_SelectedBlock(data->inv);
     if (selId != BLOCK_AIR && selId != BLOCK_BEDROCK)
-        Gui_Text(Blocks_Name(selId), startX, barY - 26, 18, RAYWHITE);
+        Gui_Text(ItemLabel(selId), startX, barY - 26, 18, RAYWHITE);
 
     /* ---- 狀態列 ---- */
     const int barH = 30;
@@ -388,7 +431,7 @@ void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld)
     /* 狀態列：目前拿起的方塊／操作提示 */
     if (*bpHeld >= 0) {
         Gui_TextCenter(TextFormat("已拿起：%s    點擊快捷列格子指派",
-                                  Blocks_Name((BlockID)*bpHeld)),
+                                  ItemLabel((BlockID)*bpHeld)),
                        sw / 2, 92, 18, YELLOW);
     } else {
         Gui_TextCenter("點擊背包中的方塊拿起，再點擊快捷列格子指派",
@@ -407,7 +450,7 @@ void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld)
     } else {
         const int cell = 64, cgap = 10, maxCols = 7;
         const int cols = typeCount < maxCols ? typeCount : maxCols;
-        const int rowH = cell + cgap + 18;   /* 格＋名稱＋行距 */
+        const int rowH = cell + cgap + 20;   /* 格＋名稱＋行距 */
         const int gridW = cols * cell + (cols - 1) * cgap;
         const int gx = (sw - gridW) / 2;
         const int gy = 140;
@@ -435,8 +478,8 @@ void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld)
                                         : (hover ? WHITE
                                                  : (Color){ 200, 200, 200, 255 }));
             /* 名稱（左下）與數量（右上） */
-            Gui_Text(Blocks_Name((BlockID)id), (int)r.x,
-                     (int)(r.y + cell + 2), 12,
+            Gui_Text(ItemLabel((BlockID)id), (int)r.x,
+                     (int)(r.y + cell + 2), 14,
                      (Color){ 220, 220, 220, 255 });
             char buf[12];
             snprintf(buf, sizeof(buf), "x%d", bp->counts[id]);
@@ -516,42 +559,13 @@ static void DrawItemIcon(BlockID id, int count, int x, int y, int size)
     }
 }
 
-/* 合成／燒煉相關物品的中文名（供列內標籤；非配方物品回傳 NULL） */
-static const char *ItemLabel(BlockID id)
-{
-    switch (id) {
-    case BLOCK_WOOD:            return "木頭";
-    case BLOCK_STICK:           return "木棒";
-    case BLOCK_COAL:            return "煤炭";
-    case BLOCK_STONE:           return "石頭";
-    case BLOCK_CRAFTING_TABLE:  return "工作檯";
-    case BLOCK_FURNACE:         return "熔爐";
-    case BLOCK_TORCH:           return "火把";
-    case BLOCK_WOODEN_PICKAXE:  return "木鎬";
-    case BLOCK_WOODEN_SHOVEL:   return "木鏟";
-    case BLOCK_STONE_PICKAXE:   return "石鎬";
-    case BLOCK_STONE_SHOVEL:    return "石鏟";
-    case BLOCK_IRON_PICKAXE:    return "鐵鎬";
-    case BLOCK_IRON_SHOVEL:     return "鐵鏟";
-    case BLOCK_IRON_INGOT:      return "鐵錠";
-    case BLOCK_BEEF:            return "生牛肉";
-    case BLOCK_PORK:            return "生豬肉";
-    case BLOCK_IRON_ORE:        return "鐵礦";
-    case BLOCK_GOLD_ORE:        return "金礦";
-    case BLOCK_COOKED_BEEF:     return "烤牛肉";
-    case BLOCK_COOKED_PORK:     return "烤豬肉";
-    case BLOCK_GOLD_INGOT:      return "金錠";
-    default:                    return NULL;
-    }
-}
-
 /* 圖示下方的中文標籤（可合成／可燒煉時亮色，否則灰顯） */
 static void DrawItemLabel(const char *label, int cx, int y, bool active)
 {
     if (!label) return;
-    Gui_TextCenter(label, cx, y, 13,
-                   active ? (Color){ 225, 225, 225, 255 }
-                          : (Color){ 120, 120, 120, 255 });
+    Gui_TextCenter(label, cx, y, 15,
+                   active ? (Color){ 230, 230, 230, 255 }
+                          : (Color){ 130, 130, 130, 255 });
 }
 
 /* 工作站背景覆蓋層：半透明黑＋標題＋關閉提示 */
