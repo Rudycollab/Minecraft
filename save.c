@@ -11,7 +11,8 @@
  *     + 背包計數 + delta 清單 + 動物清單（平台皆小端序，直接
  *     fwrite/fread基本型別）；v1/v2 舊存檔（無數量欄）載入時
  *     自動移轉；v1/v2 無動物資料；v1/v2/v3 無背包（移轉：
- *     快捷列各格數量計入背包）
+ *     快捷列各格數量計入背包）；v4 背包計數移轉見下方
+ *     V4_BLOCK_ID_COUNT 註解
  */
 #include "save.h"
 #include "worldgen.h"
@@ -28,6 +29,12 @@
 #define SAVE_MAX_TIMER    60.0f        /* 計時器欄位防呆上限（秒） */
 #define SAVE_MIGRATE_MAX  64           /* v2/v3 每格數量移轉入背包的上限
                                         *（沿用舊 INV_STACK_MAX） */
+
+/* v4 存檔發布時的背包計數長度：v4 上線時 BlockID 列舉為 0–13
+ * （BLOCK_ID_COUNT=14）。其後列舉擴充而未升存檔版號，介於中間
+ * 的版次曾以 v4 之名寫出目前長度的陣列，索引 ≥14 為錯位讀到的
+ * 垃圾值。載入 v4 時須對每種可能長度逐一驗證（見 V4LayoutFits） */
+#define V4_BLOCK_ID_COUNT 14
 
 /* ============================================================
  * 存檔
@@ -213,6 +220,33 @@ static bool ReadPrimitive(void *data, size_t sz, FILE *f)
     return fread(data, 1, sz, f) == sz;
 }
 
+/* v4 長度判別乾跑：自 countsPos 起將剩餘檔案解讀為
+ * 「n 個計數＋delta 區段＋動物區段」，檢查是否恰好讀到 EOF。
+ * 僅做結構驗證、不套用任何副作用；delta／動物的數值驗證
+ * 仍由正式解析負責。 */
+static bool V4LayoutFits(FILE *f, unsigned long long fileSize,
+                         long countsPos, int n)
+{
+    unsigned long long pos = (unsigned long long)countsPos
+                            + (unsigned long long)n * 4u;
+    u32 dc = 0, mc = 0;
+    /* delta 筆數位 */
+    if (pos + 4 > fileSize) return false;
+    fseek(f, (long)pos, SEEK_SET);
+    if (!ReadPrimitive(&dc, sizeof(dc), f)) return false;
+    pos += 4;
+    /* delta 項目：i32 x3＋u8 id＝13 位元組 */
+    pos += (unsigned long long)dc * 13u;
+    /* 動物數欄位 */
+    if (pos + 4 > fileSize) return false;
+    fseek(f, (long)pos, SEEK_SET);
+    if (!ReadPrimitive(&mc, sizeof(mc), f)) return false;
+    pos += 4;
+    /* 動物項目：u8＋float x8＋u8＋float x3＝34 位元組 */
+    pos += (unsigned long long)mc * 34u;
+    return pos == fileSize;
+}
+
 bool Load_Game(const char *path,
                BlockWorld *world,
                Player *player,
@@ -226,6 +260,12 @@ bool Load_Game(const char *path,
 
     FILE *f = fopen(path, "rb");
     if (!f) return false;
+
+    /* 檔案大小（v4 計數長度判別的 EOF 驗證用；失敗時 -1） */
+    long fileSize = -1;
+    fseek(f, 0, SEEK_END);
+    fileSize = ftell(f);
+    fseek(f, 0, SEEK_SET);
 
     bool ok = true;
     u32 magic = 0, ver = 0;
@@ -262,12 +302,12 @@ bool Load_Game(const char *path,
     /* 物品欄＋背包：
      *   v1：僅方塊 ID（非空格數量視為 1）
      *   v2/v3：方塊 ID＋每格數量（移轉時數量計入背包）
-     *   v4：僅指派種類，數量在後面的背包區段 */
+     *   v4/v5：僅指派種類，數量在後面的背包區段 */
     u8 slots[INV_SLOT_COUNT];
     i32 selected = 0;
     Backpack_Init(bp);
     ok = ok && ReadPrimitive(slots, sizeof(slots), f);
-    if (ver != 1u && ver != SAVE_VERSION) {
+    if (ver == 2u || ver == 3u) {
         /* v2/v3：每格數量 → 移轉入背包 */
         i32 counts[INV_SLOT_COUNT];
         ok = ok && ReadPrimitive(counts, sizeof(counts), f);
@@ -301,15 +341,57 @@ bool Load_Game(const char *path,
                       ? selected : 0;
     }
 
-    /* 背包計數（v4）：以 BlockID 索引；負值夾 0、AIR 恆 0 */
-    if (ok && ver == SAVE_VERSION) {
-        i32 bpCounts[BLOCK_ID_COUNT];
-        ok = ok && ReadPrimitive(bpCounts, sizeof(bpCounts), f);
-        if (ok) {
-            for (int i = 0; i < BLOCK_ID_COUNT; i++)
-                bp->counts[i] = (bpCounts[i] < 0) ? 0 : bpCounts[i];
-            bp->counts[BLOCK_AIR] = 0;
+    /* 背包計數：
+      *   v5：目前 BLOCK_ID_COUNT 長度，直接讀取
+      *   v4：逐一嘗試候選長度（發布時的 14／目前長度），取
+      *       「尾部 delta／動物區段恰好讀到 EOF」者；索引 ≥14
+      *       一律歸零——v4 時期列舉僅 0–13，任何介於其後的數值
+      *       （含中間版次錯位讀到的垃圾值）皆非合法資料 */
+    if (ok && (ver == 4u || ver == 5u)) {
+        bool got = false;
+        if (ver == 5u) {
+            i32 bpCounts[BLOCK_ID_COUNT];
+            ok = ok && ReadPrimitive(bpCounts, sizeof(bpCounts), f);
+            if (ok) {
+                for (int i = 0; i < BLOCK_ID_COUNT; i++)
+                    bp->counts[i] = (bpCounts[i] < 0) ? 0 : bpCounts[i];
+                got = true;
+            }
+        } else {
+            long countsPos = ftell(f);
+            int cand[2];
+            int ncand = 1;
+            cand[0] = V4_BLOCK_ID_COUNT;
+            if (BLOCK_ID_COUNT != V4_BLOCK_ID_COUNT)
+                cand[ncand++] = BLOCK_ID_COUNT;
+            if (fileSize < 0 || countsPos < 0) {
+                ok = false;
+            } else {
+                for (int ci = 0; ci < ncand && !got; ci++) {
+                    int n = cand[ci];
+                    if (n > BLOCK_ID_COUNT) continue;   /* 防呆：只讀容得下的長度 */
+                    if (!V4LayoutFits(f, (unsigned long long)fileSize,
+                                      countsPos, n)) continue;
+                    i32 tmp[BLOCK_ID_COUNT];   /* n ≤ BLOCK_ID_COUNT */
+                    memset(tmp, 0, sizeof(tmp));
+                    fseek(f, countsPos, SEEK_SET);
+                    ok = fread(tmp, sizeof(tmp[0]), (size_t)n, f)
+                         == (size_t)n;
+                    if (ok) {
+                        for (int i = 0; i < n; i++)
+                            bp->counts[i] = (tmp[i] < 0) ? 0 : tmp[i];
+                        got = true;
+                    }
+                }
+            }
+            if (ok) {
+                /* v4 時期 BlockID 僅 0–13；其後索引一律歸零 */
+                for (int i = V4_BLOCK_ID_COUNT; i < BLOCK_ID_COUNT; i++)
+                    bp->counts[i] = 0;
+                if (!got) ok = false;
+            }
         }
+        bp->counts[BLOCK_AIR] = 0;
     }
 
     /* 方塊差異：筆數上限＋座標／高度／ID 驗證，

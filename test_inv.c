@@ -5,8 +5,10 @@
  *   1. 背包初始為空；快捷列初始為空
  *   2. Backpack_Add/Count/Consume：同類堆疊、異類獨立、AIR 與越界忽略
  *   3. 放置消耗：存量遞減、歸零後格子清空由 core 處理
- *   4. 存檔回合（v4）：數量、選取格、背包計數與動物資料完整還原
- *   5. v1/v2/v3 舊存檔移轉：快捷列存量併入背包、無動物資料
+ *   4. 存檔回合（v5）：數量、選取格、背包計數與動物資料完整還原
+ *   5. v1/v2/v3 舊存檔移轉：快捷列存量併入背包、無動物資料；
+ *      v4 移轉：14 計數（發布格式）直接讀取、34 計數（中間版次
+ *      錯位檔）垃圾值歸零、兩種長度皆不合的損壞檔載入失敗
  *   6. 吃肉：牛肉／豬肉需背包存量才吃並計時，非肉類與空格不吃
  *   7. 動物掉落入背包：Mobs_Damage/Mobs_Kill/Mobs_HitByArrow
  *   8. 動物補充生成：低於門檻定時補充、高於門檻不生成
@@ -92,7 +94,7 @@ static void TestBackpackAdd(void)
     CHECK(Backpack_Count(&bp, BLOCK_STONE) == 0, "count stays 0, never negative");
 }
 
-/* 測試 3：存檔回合（v4） */
+/* 測試 3：存檔回合（v5） */
 static void TestSaveRoundTrip(void)
 {
     printf("TestSaveRoundTrip...\n");
@@ -119,6 +121,9 @@ static void TestSaveRoundTrip(void)
     Backpack_Add(&bp, BLOCK_WATER);
     Backpack_Add(&bp, BLOCK_SAND);
     for (int i = 0; i < 3; i++) Backpack_Add(&bp, BLOCK_SAND);
+    /* 新 BlockID（≥14，v5 起計數長度才涵蓋）：確認回合不遺漏 */
+    Backpack_Add(&bp, BLOCK_COAL_ORE);
+    for (int i = 0; i < 3; i++) Backpack_Add(&bp, BLOCK_DIAMOND);
 
     /* 世界差異：破壞石、放置泥土（含非 chunk 對齊座標） */
     BlockWorld_Set(src, 1, 5, -1, BLOCK_AIR);
@@ -147,7 +152,7 @@ static void TestSaveRoundTrip(void)
     bool mobsLoaded = false;
     bool loaded = Load_Game(path, dst, &p2, &inv2, &bp2, &mobs2, &mobsLoaded);
     CHECK(loaded, "Load_Game should succeed");
-    CHECK(mobsLoaded, "v4 save should contain mobs");
+    CHECK(mobsLoaded, "v5 save should contain mobs");
 
     CHECK(fabsf(p2.body.pos.x - 3.5f) < 1e-6f &&
           fabsf(p2.body.pos.y - 12.0f) < 1e-6f &&
@@ -162,6 +167,8 @@ static void TestSaveRoundTrip(void)
     CHECK(Backpack_Count(&bp2, BLOCK_DIRT) == 10, "dirt counts restored");
     CHECK(Backpack_Count(&bp2, BLOCK_STONE) == 2, "stone counts restored");
     CHECK(Backpack_Count(&bp2, BLOCK_SAND) == 4, "sand counts restored");
+    CHECK(Backpack_Count(&bp2, BLOCK_COAL_ORE) == 1, "coal ore counts restored");
+    CHECK(Backpack_Count(&bp2, BLOCK_DIAMOND) == 3, "diamond counts restored");
     CHECK(Backpack_Count(&bp2, BLOCK_AIR) == 0, "AIR never in backpack");
 
     /* 世界差異還原 */
@@ -323,6 +330,181 @@ static void TestMigrateV1(void)
     CHECK(Backpack_Count(&bp, BLOCK_SAND) == 1, "v1 count treated as 1");
     BlockWorld_Destroy(w);
     remove(path);
+}
+
+/* ---- v4 移轉 fixture helper（測試 4c 共用） ---- */
+
+/* v4 前導段：magic→ver→玩家 5 float→slots u8×9→selected i32 */
+static void WriteV4Header(FILE *f, u32 ver)
+{
+    u32 magic = 0x4D435356u;   /* "MCSV" */
+    float px = 1.0f, py = 2.0f, pz = 3.0f, yaw = 0.0f, pitch = 0.0f;
+    fwrite(&magic, sizeof(magic), 1, f);
+    fwrite(&ver, sizeof(ver), 1, f);
+    fwrite(&px, sizeof(px), 1, f);
+    fwrite(&py, sizeof(py), 1, f);
+    fwrite(&pz, sizeof(pz), 1, f);
+    fwrite(&yaw, sizeof(yaw), 1, f);
+    fwrite(&pitch, sizeof(pitch), 1, f);
+    u8 slots[9] = { 0 };
+    slots[0] = (u8)BLOCK_DIRT;   /* 泥土：快捷列還原測試用 */
+    fwrite(slots, 1, 9, f);
+    i32 sel = 0;
+    fwrite(&sel, sizeof(sel), 1, f);
+}
+
+/* v4 尾段：delta 筆數(0)＋動物 1 隻牛（34 bytes） */
+static void WriteV4Tail(FILE *f)
+{
+    u32 nd = 0;
+    fwrite(&nd, sizeof(nd), 1, f);
+    u32 nm = 1;
+    fwrite(&nm, sizeof(nm), 1, f);
+    u8  t  = (u8)MOB_COW;
+    u8  wk = 0;
+    float mx = 5.0f, my = 6.0f, mz = 7.0f;
+    float myaw = 0.0f, mh = 10.0f;
+    float wp = 0.0f, wt = 0.0f, st = 0.0f;
+    fwrite(&t,  1, 1, f);
+    fwrite(&mx, sizeof(mx), 1, f);
+    fwrite(&my, sizeof(my), 1, f);
+    fwrite(&mz, sizeof(mz), 1, f);
+    fwrite(&myaw, sizeof(myaw), 1, f);
+    fwrite(&mh, sizeof(mh), 1, f);
+    fwrite(&wk, 1, 1, f);
+    fwrite(&wp, sizeof(wp), 1, f);
+    fwrite(&wt, sizeof(wt), 1, f);
+    fwrite(&st, sizeof(st), 1, f);
+}
+
+/* 測試 4c：v4 存檔移轉（背包計數長度錯位修復的回歸測試）
+ *
+ * 背景：v4 發布時 BlockID 列舉僅 14 項（索引 0–13）；其後列舉
+ * 擴充而未升存檔版號，中間版次以 v4 之名寫出 34 個計數，並把
+ * 錯位讀到的垃圾值持久化回磁碟。載入端須：
+ *   (a) 真 14 計數檔（發布格式）：直接讀取，新索引恆 0
+ *   (b) 34 計數損壞檔（結構合法到 EOF、尾段為垃圾值）：
+ *       垃圾歸零、前 14 個計數保留
+ *   (c) 兩種候選長度皆不合的損壞檔：載入失敗 */
+#define TEST_V4_COUNTS 14   /* v4 發布時的 BLOCK_ID_COUNT */
+
+static void TestMigrateV4(void)
+{
+    printf("TestMigrateV4...\n");
+
+    /* (a) 真 14 計數 v4 檔 */
+    {
+        const char *path = "test_inv_v4a.mcworld";
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL, "open for v4-14 fixture");
+        if (f) {
+            WriteV4Header(f, 4);
+            i32 counts[TEST_V4_COUNTS];
+            memset(counts, 0, sizeof(counts));
+            counts[BLOCK_DIRT] = 7;
+            counts[BLOCK_STONE] = 3;
+            fwrite(counts, sizeof(counts), 1, f);
+            WriteV4Tail(f);
+            fclose(f);
+        }
+        BlockWorld *w = BlockWorld_Create();
+        Player p;
+        Inventory inv;
+        Inv_Init(&inv);
+        Backpack bp;
+        Backpack_Init(&bp);
+        MobSystem mobs;
+        bool mobsLoaded = false;
+        bool loaded = Load_Game(path, w, &p, &inv, &bp, &mobs, &mobsLoaded);
+        CHECK(loaded, "v4 (14 counts) should load");
+        CHECK(Backpack_Count(&bp, BLOCK_DIRT) == 7, "v4-14 dirt preserved");
+        CHECK(Backpack_Count(&bp, BLOCK_STONE) == 3, "v4-14 stone preserved");
+        bool newZero = true;
+        for (int i = TEST_V4_COUNTS; i < BLOCK_ID_COUNT; i++)
+            if (Backpack_Count(&bp, (BlockID)i) != 0) newZero = false;
+        CHECK(newZero, "v4-14 new indices stay zero");
+        CHECK(Inv_SelectedBlock(&inv) == BLOCK_DIRT, "v4-14 slot restored");
+        CHECK(mobsLoaded && mobs.count == 1 && mobs.mobs[0].type == MOB_COW,
+              "v4-14 mob restored");
+        BlockWorld_Destroy(w);
+        remove(path);
+    }
+
+    /* (b) 34 計數損壞檔：結構合法到 EOF，索引 ≥14 為錯位垃圾值
+     *     （數值取實際損壞檔 world.sav 中觀察到的樣本） */
+    {
+        const char *path = "test_inv_v4b.mcworld";
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL, "open for v4-34 corrupt fixture");
+        if (f) {
+            WriteV4Header(f, 4);
+            i32 counts[BLOCK_ID_COUNT];
+            memset(counts, 0, sizeof(counts));
+            counts[BLOCK_DIRT] = 7;      /* 前 14 項為真實資料 */
+            counts[BLOCK_STONE] = 3;
+            counts[14] = 34576;          /* 錯位垃圾值（真實樣本） */
+            counts[19] = 511;
+            counts[22] = 196607;
+            counts[25] = 67108863;
+            counts[27] = 16777215;
+            counts[29] = 4;
+            counts[32] = 1535;
+            fwrite(counts, sizeof(counts), 1, f);
+            WriteV4Tail(f);
+            fclose(f);
+        }
+        BlockWorld *w = BlockWorld_Create();
+        Player p;
+        Inventory inv;
+        Inv_Init(&inv);
+        Backpack bp;
+        Backpack_Init(&bp);
+        MobSystem mobs;
+        bool mobsLoaded = false;
+        bool loaded = Load_Game(path, w, &p, &inv, &bp, &mobs, &mobsLoaded);
+        CHECK(loaded, "v4 corrupt (34 counts) should load");
+        CHECK(Backpack_Count(&bp, BLOCK_DIRT) == 7, "v4-34 dirt preserved");
+        CHECK(Backpack_Count(&bp, BLOCK_STONE) == 3, "v4-34 stone preserved");
+        bool junkZeroed = true;
+        for (int i = TEST_V4_COUNTS; i < BLOCK_ID_COUNT; i++)
+            if (Backpack_Count(&bp, (BlockID)i) != 0) junkZeroed = false;
+        CHECK(junkZeroed, "v4-34 garbage counts zeroed");
+        CHECK(mobsLoaded && mobs.count == 1, "v4-34 tail sections intact");
+        BlockWorld_Destroy(w);
+        remove(path);
+    }
+
+    /* (c) 兩種候選長度皆不合：寫 20 個計數＋少量垃圾尾 bytes。
+     *     n=14 解讀時第 15 個計數（0x41414141）會被當成 delta 筆數
+     *     → 區段長度遠超過檔案；n=34 解讀時檔案太短。皆不合 → 失敗 */
+    {
+        const char *path = "test_inv_v4c.mcworld";
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL, "open for v4 broken fixture");
+        if (f) {
+            WriteV4Header(f, 4);
+            i32 counts[20];
+            memset(counts, 0, sizeof(counts));
+            counts[BLOCK_DIRT] = 7;
+            counts[14] = 0x41414141;   /* n=14 時被誤讀為 delta 筆數 */
+            fwrite(counts, sizeof(counts), 1, f);
+            u8 junk[16] = { 0 };       /* 垃圾尾：確保 n=34 也太短 */
+            fwrite(junk, 1, sizeof(junk), f);
+            fclose(f);
+        }
+        BlockWorld *w = BlockWorld_Create();
+        Player p;
+        Inventory inv;
+        Inv_Init(&inv);
+        Backpack bp;
+        Backpack_Init(&bp);
+        MobSystem mobs;
+        bool mobsLoaded = true;
+        bool loaded = Load_Game(path, w, &p, &inv, &bp, &mobs, &mobsLoaded);
+        CHECK(!loaded, "v4 with no fitting length should fail to load");
+        BlockWorld_Destroy(w);
+        remove(path);
+    }
 }
 
 /* 測試 5：吃肉（需背包存量；成功獲得跑速加成計時） */
@@ -577,6 +759,7 @@ int main(void)
     TestSaveRoundTrip();
     TestMigrateV3();
     TestMigrateV1();
+    TestMigrateV4();
     TestEatMeat();
     TestMobDrops();
     TestMobRefill();
