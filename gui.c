@@ -493,9 +493,9 @@ void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld)
 /* ============================================================
  * 工作站介面：合成檯／熔爐（feat/craft）
  *
- * 字型子集（ui_codepoints.h）僅含特定字形，標題用 "Craft"／"Fire"
- * （皆為子集內碼位），配方列以圖示呈現：
+ * 標題用 "Craft"／"Fire"（字型子集碼位），配方列以圖示呈現：
  *   - 每列：輸入圖示（含數量）→ 產物圖示（含數量）
+ *   - 各圖示下方附中文名稱標籤（ItemLabel；子集字型已含這些字形）
  *   - 素材足夠的列可點擊合成／燒煉；不足則灰顯
  *   - 回傳被點擊的列索引（-1 無），供 core.c 執行合成／燒煉
  *     （避免在繪製函式中直接修改遊戲狀態）
@@ -516,6 +516,44 @@ static void DrawItemIcon(BlockID id, int count, int x, int y, int size)
     }
 }
 
+/* 合成／燒煉相關物品的中文名（供列內標籤；非配方物品回傳 NULL） */
+static const char *ItemLabel(BlockID id)
+{
+    switch (id) {
+    case BLOCK_WOOD:            return "木頭";
+    case BLOCK_STICK:           return "木棒";
+    case BLOCK_COAL:            return "煤炭";
+    case BLOCK_STONE:           return "石頭";
+    case BLOCK_CRAFTING_TABLE:  return "工作檯";
+    case BLOCK_FURNACE:         return "熔爐";
+    case BLOCK_TORCH:           return "火把";
+    case BLOCK_WOODEN_PICKAXE:  return "木鎬";
+    case BLOCK_WOODEN_SHOVEL:   return "木鏟";
+    case BLOCK_STONE_PICKAXE:   return "石鎬";
+    case BLOCK_STONE_SHOVEL:    return "石鏟";
+    case BLOCK_IRON_PICKAXE:    return "鐵鎬";
+    case BLOCK_IRON_SHOVEL:     return "鐵鏟";
+    case BLOCK_IRON_INGOT:      return "鐵錠";
+    case BLOCK_BEEF:            return "生牛肉";
+    case BLOCK_PORK:            return "生豬肉";
+    case BLOCK_IRON_ORE:        return "鐵礦";
+    case BLOCK_GOLD_ORE:        return "金礦";
+    case BLOCK_COOKED_BEEF:     return "烤牛肉";
+    case BLOCK_COOKED_PORK:     return "烤豬肉";
+    case BLOCK_GOLD_INGOT:      return "金錠";
+    default:                    return NULL;
+    }
+}
+
+/* 圖示下方的中文標籤（可合成／可燒煉時亮色，否則灰顯） */
+static void DrawItemLabel(const char *label, int cx, int y, bool active)
+{
+    if (!label) return;
+    Gui_TextCenter(label, cx, y, 13,
+                   active ? (Color){ 225, 225, 225, 255 }
+                          : (Color){ 120, 120, 120, 255 });
+}
+
 /* 工作站背景覆蓋層：半透明黑＋標題＋關閉提示 */
 static void DrawStationOverlay(const char *title, const char *hint)
 {
@@ -533,9 +571,9 @@ int Gui_DrawCrafting(const Backpack *bp)
 
     DrawStationOverlay("Craft", "C 或 ESC 離開");
 
-    /* 配方列版面：2 欄 x 5 列，每列含輸入圖示與產物圖示 */
+    /* 配方列版面：2 欄 x 5 列，每列含輸入圖示與產物圖示（下方附中文標籤） */
     const int iconSize = 40;
-    const int rowH     = 52;
+    const int rowH     = 68;
     const int colGap   = 24;
     const int panelW   = 640;
     const int panelX   = (sw - panelW) / 2;
@@ -570,10 +608,12 @@ int Gui_DrawCrafting(const Backpack *bp)
         if (hover)
             DrawRectangleRec(rowRect, (Color){ 255, 255, 255, 30 });
 
-        /* 輸入圖示列 */
+        /* 輸入圖示列（下方附中文標籤） */
         int ix = rx;
         for (int k = 0; k < nInputs; k++) {
             DrawItemIcon(inputs[k].id, inputs[k].count, ix, ry + 2, iconSize);
+            DrawItemLabel(ItemLabel(inputs[k].id),
+                          ix + iconSize / 2, ry + iconSize + 6, canCraft);
             ix += iconSize + 6;
         }
 
@@ -589,9 +629,11 @@ int Gui_DrawCrafting(const Backpack *bp)
                  arrowX + 12, ry + iconSize / 2 + 8,
                  canCraft ? WHITE : (Color){ 120, 120, 120, 255 });
 
-        /* 產物圖示 */
-        DrawItemIcon(outId, outCount,
-                     rx + colW - iconSize - 4, ry + 2, iconSize);
+        /* 產物圖示（下方附中文標籤） */
+        int ox = rx + colW - iconSize - 4;
+        DrawItemIcon(outId, outCount, ox, ry + 2, iconSize);
+        DrawItemLabel(ItemLabel(outId), ox + iconSize / 2,
+                      ry + iconSize + 6, canCraft);
 
         /* 點擊合成（素材足夠時） */
         if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
@@ -607,9 +649,9 @@ int Gui_DrawFurnace(const Backpack *bp)
 
     DrawStationOverlay("Fire", "ESC 離開");
 
-    /* 燒煉列版面：4 列，每列輸入圖示→產物圖示 */
+    /* 燒煉列版面：4 列，每列輸入圖示→產物圖示（下方附中文標籤） */
     const int iconSize = 40;
-    const int rowH     = 56;
+    const int rowH     = 72;
     const int panelW   = 420;
     const int panelX   = (sw - panelW) / 2;
     const int panelY   = 140;
@@ -635,8 +677,10 @@ int Gui_DrawFurnace(const Backpack *bp)
         if (hover)
             DrawRectangleRec(rowRect, (Color){ 255, 255, 255, 30 });
 
-        /* 輸入圖示 */
+        /* 輸入圖示（下方附中文標籤） */
         DrawItemIcon(inId, inCount, panelX + 8, ry + 2, iconSize);
+        DrawItemLabel(ItemLabel(inId), panelX + 8 + iconSize / 2,
+                      ry + iconSize + 6, canSmelt);
 
         /* 火焰箭頭（燒煉提示） */
         int arrowX = panelX + 8 + iconSize + 10;
@@ -649,13 +693,18 @@ int Gui_DrawFurnace(const Backpack *bp)
         DrawLine(arrowX + 24, ry + iconSize / 2 + 2,
                  arrowX + 17, ry + iconSize / 2 + 9, arrowC);
 
-        /* 燃料提示（煤炭圖示） */
+        /* 燃料提示（煤炭圖示，下方附中文標籤） */
+        int fuelX = panelX + panelW - iconSize * 2 - 16;
         DrawItemIcon(BLOCK_COAL, Backpack_Count(bp, BLOCK_COAL),
-                     panelX + panelW - iconSize * 2 - 16, ry + 2, iconSize);
+                     fuelX, ry + 2, iconSize);
+        DrawItemLabel(ItemLabel(BLOCK_COAL), fuelX + iconSize / 2,
+                      ry + iconSize + 6, canSmelt);
 
-        /* 產物圖示 */
-        DrawItemIcon(outId, outCount,
-                     panelX + panelW - iconSize - 8, ry + 2, iconSize);
+        /* 產物圖示（下方附中文標籤） */
+        int outX = panelX + panelW - iconSize - 8;
+        DrawItemIcon(outId, outCount, outX, ry + 2, iconSize);
+        DrawItemLabel(ItemLabel(outId), outX + iconSize / 2,
+                      ry + iconSize + 6, canSmelt);
 
         /* 點擊燒煉（素材＋燃料足夠時） */
         if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
