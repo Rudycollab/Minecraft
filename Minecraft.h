@@ -62,8 +62,11 @@
 
 /* 受傷特效（feat/health）：溺水／岩漿持續受傷時的抖動與音效回饋 */
 #define MC_HURT_TIME         0.40f  /* 抖動特效持續時間（秒；受傷時重置） */
-#define MC_HURT_SHAKE_AMP    0.13f  /* 攝影機抖動幅度（格；隨特效衰減） */
+#define MC_HURT_SHAKE_AMP    0.05f  /* 攝影機抖動幅度（格；隨特效衰減） */
 #define MC_HURT_SOUND_GAP    0.70f  /* 持續受傷時音效播放間隔（秒） */
+
+/* 水中／岩漿挖掘（feat/health）：液體中挖掘速度減慢 */
+#define MC_MINE_LIQUID_MULT  0.5f   /* 液體中挖掘速度倍率（比平常慢） */
 
 /* ============================================================
  * 基礎型別

@@ -68,12 +68,14 @@ typedef struct Arrow {
 #define DROP_MAX_VY    10.0f /* 終端速度（防止高速穿透地板） */
 #define DROP_BOB_AMP   0.07f /* 著地後漂浮振幅 */
 #define DROP_BOB_HZ    1.8f  /* 漂浮頻率（Hz） */
+#define DROP_BURN_TIME 0.45f /* 掉入岩漿後燒毀所需時間（秒） */
 
 typedef struct Drop {
     Vector3 pos;      /* 掉落物方塊中心位置 */
     float   vy;       /* 垂直速度（重力） */
     bool    grounded; /* 是否已著地（著地後改播漂浮動畫） */
     float   age;      /* 生成後經過時間（秒） */
+    float   burnTimer;/* 剩餘燃燒時間（秒；>0 表示正在岩漿中燃燒） */
     BlockID item;     /* 掉落物種類 */
 } Drop;
 
@@ -137,6 +139,7 @@ static void Drops_Spawn(Game *game, BlockPos pos, BlockID item)
     d->vy       = 2.2f;   /* 輕微上彈 */
     d->grounded = false;
     d->age      = 0.0f;
+    d->burnTimer = 0.0f;
     d->item     = item;
 }
 
@@ -161,6 +164,26 @@ static void UpdateDrops(Game *game, float dt)
     for (int i = 0; i < game->dropCount; ) {
         Drop *d = &game->drops[i];
         d->age += dt;
+
+        /* 岩漿燃燒（feat/health）：掉落物位於岩漿中即點燃，短時間後燒毀；
+         * 燃燒期間不作重力／拾取，渲染時縮小＋轉橘紅 */
+        if (d->burnTimer > 0.0f) {
+            d->burnTimer -= dt;
+            if (d->burnTimer <= 0.0f) {         /* 燒毀完成：移除 */
+                game->drops[i] = game->drops[--game->dropCount];
+                continue;   /* 不推進 i：重新處理自尾端換入的元素 */
+            }
+            i++;
+            continue;
+        }
+        if (BlockWorld_Get(game->world,
+                           (int)floorf(d->pos.x),
+                           (int)floorf(d->pos.y),
+                           (int)floorf(d->pos.z)) == BLOCK_LAVA) {
+            d->burnTimer = DROP_BURN_TIME;      /* 進入岩漿：點燃 */
+            i++;
+            continue;
+        }
 
         if (d->grounded) {
             /* 著地中：支撐方塊被移除（如玩家挖掉）時重新落下 */
@@ -224,6 +247,22 @@ static bool PlayerInLava(const Game *game)
     return BlockAtVec(game->world, eye)  == BLOCK_LAVA ||
            BlockAtVec(game->world, mid)  == BLOCK_LAVA ||
            BlockAtVec(game->world, feet) == BLOCK_LAVA;
+}
+
+/* 玩家身體是否浸在水或岩漿中（供水中／岩漿挖掘減慢判定） */
+static bool PlayerInLiquid(const Game *game)
+{
+    const Player *p = &game->player;
+    Vector3 eye  = Physics_EyePos(&p->body);
+    Vector3 mid  = { p->body.pos.x, p->body.pos.y + p->body.height * 0.5f,
+                     p->body.pos.z };
+    Vector3 feet = { p->body.pos.x, p->body.pos.y + 0.1f, p->body.pos.z };
+    BlockID be = BlockAtVec(game->world, eye);
+    BlockID bm = BlockAtVec(game->world, mid);
+    BlockID bf = BlockAtVec(game->world, feet);
+    return be == BLOCK_WATER || be == BLOCK_LAVA ||
+           bm == BLOCK_WATER || bm == BLOCK_LAVA ||
+           bf == BLOCK_WATER || bf == BLOCK_LAVA;
 }
 
 /* 更新生命：回傳 true 表示玩家死亡（生命歸零）。
@@ -566,6 +605,10 @@ static void UpdateBlockInteraction(Game *game)
                       (id == BLOCK_DIRT || id == BLOCK_GRASS ||
                        id == BLOCK_SAND))))
                     speed = 1.0f + 0.5f * (float)tier;
+
+                /* 水中／岩漿挖掘減慢（feat/health）：液體中挖掘速度降低 */
+                if (PlayerInLiquid(game))
+                    speed *= MC_MINE_LIQUID_MULT;
 
                 game->mineProgress += GetFrameTime() * speed;
                 game->mineFrac = game->mineProgress / def->hardness;
@@ -1050,16 +1093,27 @@ static void DrawDrops(const Game *game)
     for (int i = 0; i < game->dropCount; i++) {
         const Drop *d = &game->drops[i];
         Color c = Blocks_Color(d->item);
+        float size = DROP_SIZE;
 
         /* 漂浮偏移：著地後以 sin 波上下浮動 */
         float bob = 0.0f;
         if (d->grounded)
             bob = DROP_BOB_AMP * sinf(d->age * DROP_BOB_HZ * 2.0f * PI);
 
+        /* 岩漿燃燒（feat/health）：隨燃燒進度縮小並朝橘紅過渡 */
+        if (d->burnTimer > 0.0f) {
+            float p = 1.0f - d->burnTimer / DROP_BURN_TIME;   /* 0..1 */
+            size = DROP_SIZE * (1.0f - 0.6f * p);             /* 逐漸縮小 */
+            const Color burn = { 255, 110, 20, 255 };         /* 目標橘紅 */
+            c.r = (unsigned char)(c.r + (burn.r - c.r) * p);
+            c.g = (unsigned char)(c.g + (burn.g - c.g) * p);
+            c.b = (unsigned char)(c.b + (burn.b - c.b) * p);
+        }
+
         Vector3 pos = d->pos;
         pos.y += bob;
 
-        DrawCube(pos, DROP_SIZE, DROP_SIZE, DROP_SIZE, c);
+        DrawCube(pos, size, size, size, c);
     }
 }
 
@@ -1104,25 +1158,25 @@ static void DrawPlaying(const Game *game)
 /* 繪製 HUD（feat/gui） */
 static void DrawHudOverlay(const Game *game)
 {
-    /* 受傷紅色暗角（feat/health）：溺水／岩漿受傷時畫面邊緣泛紅＋全畫面
-     * 輕微紅染，強度隨 hurtTimer 衰減；風格呼應死亡畫面的暗紅覆蓋層。
+    /* 受傷紅色暗角（feat/health）：溺水／岩漿受傷時畫面邊緣輕微泛紅，
+     * 強度隨 hurtTimer 衰減；刻意保持清淡，避免搶走畫面注意力。
      * 繪於 HUD 之前，使心形／快捷列等介面保持清晰。 */
     if (game->player.hurtTimer > 0.0f) {
         float k = game->player.hurtTimer / MC_HURT_TIME;   /* 0..1 */
         const int sw = GetScreenWidth();
         const int sh = GetScreenHeight();
 
-        /* 全畫面輕微紅染 */
+        /* 全畫面極輕紅染 */
         DrawRectangle(0, 0, sw, sh,
-                      (Color){ 190, 10, 10, (unsigned char)(35.0f * k) });
+                      (Color){ 190, 10, 10, (unsigned char)(14.0f * k) });
 
-        /* 邊緣漸層暗角：四層由外（厚、強）往內（薄、弱）疊加出漸層 */
-        const int maxTh = sh / 6;
-        for (int i = 0; i < 4; i++) {
-            float f = (float)i / 4.0f;                  /* 0 → 0.75 */
+        /* 邊緣漸層暗角：兩層由外（厚、強）往內（薄、弱）疊加出漸層 */
+        const int maxTh = sh / 8;
+        for (int i = 0; i < 2; i++) {
+            float f = (float)i / 2.0f;                  /* 0 → 0.5 */
             int th = maxTh - (int)(maxTh * f);          /* 厚度遞減 */
             if (th < 1) th = 1;
-            int a = (int)((20.0f + 55.0f * f) * k);     /* 越外層越強 */
+            int a = (int)((8.0f + 22.0f * f) * k);      /* 越外層越強 */
             Color c = { 175, 0, 0, (unsigned char)a };
             DrawRectangle(0, 0, sw, th, c);             /* 上緣 */
             DrawRectangle(0, sh - th, sw, th, c);       /* 下緣 */
