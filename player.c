@@ -56,6 +56,8 @@ void Player_Init(Player *p, float x, float y, float z, float yaw, float pitch)
     p->health     = MC_PLAYER_MAX_HEALTH;
     p->air        = MC_PLAYER_MAX_AIR;
     p->regenTimer = 0.0f;
+    p->hurtTimer  = 0.0f;
+    p->hurtSoundCd = 0.0f;
 }
 
 void Player_Update(Player *p, const BlockWorld *world, float dt)

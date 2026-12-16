@@ -31,6 +31,8 @@ typedef struct Player {
     float       health;    /* 目前生命（<=0 死亡；上限 MC_PLAYER_MAX_HEALTH） */
     float       air;       /* 氧氣（水下消耗，0 時溺水；上限 MC_PLAYER_MAX_AIR） */
     float       regenTimer; /* 受傷後回復倒數（>0 時不回復；不存檔） */
+    float       hurtTimer;  /* 受傷抖動特效剩餘時間（>0 時攝影機抖動；不存檔） */
+    float       hurtSoundCd; /* 受傷音效間隔倒數（持續受傷時週期性發聲；不存檔） */
 } Player;
 
 /* ============================================================

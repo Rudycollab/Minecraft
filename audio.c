@@ -39,6 +39,7 @@ enum SoundIndex {
     SND_SHEEP,     /* 羊叫聲 */
     SND_PIG,       /* 豬叫聲 */
     SND_CHICKEN,   /* 雞叫聲 */
+    SND_HURT,      /* 受傷（溺水／岩漿疼痛悶哼） */
     SND_COUNT
 };
 
@@ -245,6 +246,14 @@ static int LoadAllSounds(void)
     soundsLoaded[SND_CHICKEN] = LoadSynth(&sounds[SND_CHICKEN], buf, n);
     if (soundsLoaded[SND_CHICKEN]) loaded++;
 
+    /* 受傷：短促下掃「唔」＋噪音（疼痛悶哼；溺水／岩漿用） */
+    n = AUDIO_SAMPLE_RATE * 14 / 100;
+    SynthSweep(buf, n, 330.0f, 130.0f, 0.55f, 16.0f);
+    for (int i = 0; i < n / 3; i++)  /* 前 1/3 混入噪音增加粗糙痛感 */
+        buf[i] += (GetRandomValue(-1000, 1000) / 1000.0f) * 0.18f;
+    soundsLoaded[SND_HURT] = LoadSynth(&sounds[SND_HURT], buf, n);
+    if (soundsLoaded[SND_HURT]) loaded++;
+
     return loaded;
 }
 
@@ -364,6 +373,11 @@ void Audio_PlayUiClick(void)
 void Audio_PlayEat(void)
 {
     Play(SND_EAT, 0.55f, 1.0f, 0.10f);
+}
+
+void Audio_PlayHurt(void)
+{
+    Play(SND_HURT, 0.60f, 1.0f, 0.12f);
 }
 
 void Audio_PlayAnimal(AnimalSound type)

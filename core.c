@@ -251,15 +251,27 @@ static bool UpdateHealth(Game *game, float dt)
         dmg += MC_DROWN_DPS * dt;                   /* 氧氣耗盡：溺水 */
     }
 
+    /* 受傷抖動特效倒數（feat/health）：受傷時重置、離開危險後衰減 */
+    if (p->hurtTimer > 0.0f) p->hurtTimer -= dt;
+
     if (dmg > 0.0f) {
         p->health -= dmg;
         p->regenTimer = MC_REGEN_DELAY;             /* 受傷重置回復倒數 */
-    } else if (p->regenTimer > 0.0f) {
-        p->regenTimer -= dt;                        /* 回復延遲倒數 */
-    } else if (p->health < MC_PLAYER_MAX_HEALTH) {
-        p->health += MC_REGEN_RATE * dt;            /* 安全時緩慢回復 */
-        if (p->health > MC_PLAYER_MAX_HEALTH)
-            p->health = MC_PLAYER_MAX_HEALTH;
+        p->hurtTimer = MC_HURT_TIME;                /* 持續受傷＝持續抖動 */
+        p->hurtSoundCd -= dt;
+        if (p->hurtSoundCd <= 0.0f) {               /* 週期性疼痛悶哼 */
+            Audio_PlayHurt();
+            p->hurtSoundCd = MC_HURT_SOUND_GAP;
+        }
+    } else {
+        p->hurtSoundCd = 0.0f;                      /* 安全時重置，下次受傷立即發聲 */
+        if (p->regenTimer > 0.0f) {
+            p->regenTimer -= dt;                    /* 回復延遲倒數 */
+        } else if (p->health < MC_PLAYER_MAX_HEALTH) {
+            p->health += MC_REGEN_RATE * dt;        /* 安全時緩慢回復 */
+            if (p->health > MC_PLAYER_MAX_HEALTH)
+                p->health = MC_PLAYER_MAX_HEALTH;
+        }
     }
 
     return p->health <= 0.0f;
@@ -828,7 +840,19 @@ static void UpdatePlaying(Game *game, float dt)
 
     /* 攝影機跟隨玩家眼睛位置與視角 */
     Vector3 dir = Player_Dir(&game->player);
-    game->camera.position = Player_CamPos(&game->player);
+    Vector3 camPos = Player_CamPos(&game->player);
+
+    /* 受傷抖動（feat/health）：溺水／岩漿受傷時整個視角隨機抖動，
+     * 幅度隨 hurtTimer 線性衰減（離開危險後平滑停止） */
+    if (game->player.hurtTimer > 0.0f) {
+        float k   = game->player.hurtTimer / MC_HURT_TIME;   /* 0..1 */
+        float amp = MC_HURT_SHAKE_AMP * k;
+        camPos.x += (GetRandomValue(-100, 100) / 100.0f) * amp;
+        camPos.y += (GetRandomValue(-100, 100) / 100.0f) * amp;
+        camPos.z += (GetRandomValue(-100, 100) / 100.0f) * amp;
+    }
+
+    game->camera.position = camPos;
     game->camera.target = Vector3Add(
         game->camera.position, Vector3Normalize(dir));
 
@@ -1080,6 +1104,33 @@ static void DrawPlaying(const Game *game)
 /* 繪製 HUD（feat/gui） */
 static void DrawHudOverlay(const Game *game)
 {
+    /* 受傷紅色暗角（feat/health）：溺水／岩漿受傷時畫面邊緣泛紅＋全畫面
+     * 輕微紅染，強度隨 hurtTimer 衰減；風格呼應死亡畫面的暗紅覆蓋層。
+     * 繪於 HUD 之前，使心形／快捷列等介面保持清晰。 */
+    if (game->player.hurtTimer > 0.0f) {
+        float k = game->player.hurtTimer / MC_HURT_TIME;   /* 0..1 */
+        const int sw = GetScreenWidth();
+        const int sh = GetScreenHeight();
+
+        /* 全畫面輕微紅染 */
+        DrawRectangle(0, 0, sw, sh,
+                      (Color){ 190, 10, 10, (unsigned char)(35.0f * k) });
+
+        /* 邊緣漸層暗角：四層由外（厚、強）往內（薄、弱）疊加出漸層 */
+        const int maxTh = sh / 6;
+        for (int i = 0; i < 4; i++) {
+            float f = (float)i / 4.0f;                  /* 0 → 0.75 */
+            int th = maxTh - (int)(maxTh * f);          /* 厚度遞減 */
+            if (th < 1) th = 1;
+            int a = (int)((20.0f + 55.0f * f) * k);     /* 越外層越強 */
+            Color c = { 175, 0, 0, (unsigned char)a };
+            DrawRectangle(0, 0, sw, th, c);             /* 上緣 */
+            DrawRectangle(0, sh - th, sw, th, c);       /* 下緣 */
+            DrawRectangle(0, 0, th, sh, c);             /* 左緣 */
+            DrawRectangle(sw - th, 0, th, sh, c);       /* 右緣 */
+        }
+    }
+
     const GuiHudData hud = {
         .inv    = &game->inv,
         .bp     = &game->bp,

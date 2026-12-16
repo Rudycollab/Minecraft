@@ -308,6 +308,8 @@ bool Load_Game(const char *path,
         player->air        = MC_PLAYER_MAX_AIR;
         player->regenTimer = 0.0f;
         player->speedTimer = 0.0f;
+        player->hurtTimer  = 0.0f;
+        player->hurtSoundCd = 0.0f;
     }
 
     /* 物品欄＋背包：

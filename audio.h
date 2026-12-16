@@ -71,4 +71,7 @@ void Audio_PlayUiClick(void);
 /* 吃肉（右鍵消耗牛肉／豬肉） */
 void Audio_PlayEat(void);
 
+/* 受傷（溺水／岩漿持續受傷時週期性播放的疼痛悶哼） */
+void Audio_PlayHurt(void);
+
 #endif /* AUDIO_H */
