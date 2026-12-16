@@ -155,6 +155,8 @@ static const char *ItemLabel(BlockID id)
     case BLOCK_WOODEN_SHOVEL:  return "木鏟";
     case BLOCK_STONE_SHOVEL:   return "石鏟";
     case BLOCK_IRON_SHOVEL:    return "鐵鏟";
+    case BLOCK_COBBLESTONE:    return "圓石";
+    case BLOCK_OBSIDIAN:       return "黑曜石";
     default:                   return NULL;
     }
 }

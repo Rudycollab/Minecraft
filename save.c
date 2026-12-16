@@ -36,6 +36,11 @@
  * 垃圾值。載入 v4 時須對每種可能長度逐一驗證（見 V4LayoutFits） */
 #define V4_BLOCK_ID_COUNT 14
 
+/* v5 存檔發布時的背包計數長度：v5 上線時 BlockID 列舉為 0–33
+ * （BLOCK_ID_COUNT=34）。v6 起新增岩漿反應產物（圓石／黑曜石），
+ * 載入 v5 時讀 34 筆、索引 34 以上歸零 */
+#define V5_BLOCK_ID_COUNT 34
+
 /* ============================================================
  * 存檔
  * ============================================================ */
@@ -302,7 +307,7 @@ bool Load_Game(const char *path,
     /* 物品欄＋背包：
      *   v1：僅方塊 ID（非空格數量視為 1）
      *   v2/v3：方塊 ID＋每格數量（移轉時數量計入背包）
-     *   v4/v5：僅指派種類，數量在後面的背包區段 */
+     *   v4 以上：僅指派種類，數量在後面的背包區段 */
     u8 slots[INV_SLOT_COUNT];
     i32 selected = 0;
     Backpack_Init(bp);
@@ -342,27 +347,35 @@ bool Load_Game(const char *path,
     }
 
     /* 背包計數：
-      *   v5：目前 BLOCK_ID_COUNT 長度，直接讀取
-      *   v4：逐一嘗試候選長度（發布時的 14／目前長度），取
+      *   v6：目前 BLOCK_ID_COUNT 長度，直接讀取
+      *   v5：發布時 34 筆（V5_BLOCK_ID_COUNT），直接讀取；
+      *       索引 34 以上歸零（v6 新增 BlockID）
+      *   v4：逐一嘗試候選長度（發布時的 14／34／目前長度），取
       *       「尾部 delta／動物區段恰好讀到 EOF」者；索引 ≥14
       *       一律歸零——v4 時期列舉僅 0–13，任何介於其後的數值
       *       （含中間版次錯位讀到的垃圾值）皆非合法資料 */
-    if (ok && (ver == 4u || ver == 5u)) {
+    if (ok && (ver == 4u || ver == 5u || ver == 6u)) {
         bool got = false;
-        if (ver == 5u) {
-            i32 bpCounts[BLOCK_ID_COUNT];
-            ok = ok && ReadPrimitive(bpCounts, sizeof(bpCounts), f);
+        if (ver >= 5u) {
+            int nRead = (ver == 5u) ? V5_BLOCK_ID_COUNT : BLOCK_ID_COUNT;
+            i32 bpCounts[BLOCK_ID_COUNT];   /* nRead ≤ BLOCK_ID_COUNT */
+            ok = ok && ReadPrimitive(bpCounts, sizeof(i32) * (size_t)nRead, f);
             if (ok) {
-                for (int i = 0; i < BLOCK_ID_COUNT; i++)
+                for (int i = 0; i < nRead; i++)
                     bp->counts[i] = (bpCounts[i] < 0) ? 0 : bpCounts[i];
+                for (int i = nRead; i < BLOCK_ID_COUNT; i++)
+                    bp->counts[i] = 0;   /* 該版未寫入的索引（v6 新增）歸零 */
                 got = true;
             }
         } else {
             long countsPos = ftell(f);
-            int cand[2];
-            int ncand = 1;
-            cand[0] = V4_BLOCK_ID_COUNT;
-            if (BLOCK_ID_COUNT != V4_BLOCK_ID_COUNT)
+            int cand[3];
+            int ncand = 0;
+            cand[ncand++] = V4_BLOCK_ID_COUNT;
+            if (V5_BLOCK_ID_COUNT != V4_BLOCK_ID_COUNT)
+                cand[ncand++] = V5_BLOCK_ID_COUNT;
+            if (BLOCK_ID_COUNT != V4_BLOCK_ID_COUNT &&
+                BLOCK_ID_COUNT != V5_BLOCK_ID_COUNT)
                 cand[ncand++] = BLOCK_ID_COUNT;
             if (fileSize < 0 || countsPos < 0) {
                 ok = false;

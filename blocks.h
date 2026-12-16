@@ -61,9 +61,12 @@ typedef enum BlockID {
     BLOCK_WOODEN_SHOVEL  = 31,
     BLOCK_STONE_SHOVEL   = 32,
     BLOCK_IRON_SHOVEL    = 33,
+    /* 岩漿反應產物（水＋岩漿生成；不可合成，僅由流體反應取得） */
+    BLOCK_COBBLESTONE = 34,  /* 圓石（水碰到流動中的岩漿） */
+    BLOCK_OBSIDIAN   = 35,   /* 黑曜石（水碰到岩漿源頭） */
 } BlockID;
 
-#define BLOCK_ID_COUNT 34
+#define BLOCK_ID_COUNT 36
 
 /* 方塊屬性 */
 typedef struct BlockDef {

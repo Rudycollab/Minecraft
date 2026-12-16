@@ -5,10 +5,11 @@
  *   1. 背包初始為空；快捷列初始為空
  *   2. Backpack_Add/Count/Consume：同類堆疊、異類獨立、AIR 與越界忽略
  *   3. 放置消耗：存量遞減、歸零後格子清空由 core 處理
- *   4. 存檔回合（v5）：數量、選取格、背包計數與動物資料完整還原
+ *   4. 存檔回合（v6）：數量、選取格、背包計數與動物資料完整還原
  *   5. v1/v2/v3 舊存檔移轉：快捷列存量併入背包、無動物資料；
  *      v4 移轉：14 計數（發布格式）直接讀取、34 計數（中間版次
- *      錯位檔）垃圾值歸零、兩種長度皆不合的損壞檔載入失敗
+ *      錯位檔）垃圾值歸零、兩種長度皆不合的損壞檔載入失敗；
+ *      v5 移轉：34 計數直接讀取、v6 新索引（34–35）恆 0
  *   6. 吃肉：牛肉／豬肉需背包存量才吃並計時，非肉類與空格不吃
  *   7. 動物掉落入背包：Mobs_Damage/Mobs_Kill/Mobs_HitByArrow
  *   8. 動物補充生成：低於門檻定時補充、高於門檻不生成
@@ -94,7 +95,7 @@ static void TestBackpackAdd(void)
     CHECK(Backpack_Count(&bp, BLOCK_STONE) == 0, "count stays 0, never negative");
 }
 
-/* 測試 3：存檔回合（v5） */
+/* 測試 3：存檔回合（v6） */
 static void TestSaveRoundTrip(void)
 {
     printf("TestSaveRoundTrip...\n");
@@ -124,6 +125,9 @@ static void TestSaveRoundTrip(void)
     /* 新 BlockID（≥14，v5 起計數長度才涵蓋）：確認回合不遺漏 */
     Backpack_Add(&bp, BLOCK_COAL_ORE);
     for (int i = 0; i < 3; i++) Backpack_Add(&bp, BLOCK_DIAMOND);
+    /* v6 新增 BlockID（圓石／黑曜石）：確認回合不遺漏 */
+    Backpack_Add(&bp, BLOCK_COBBLESTONE);
+    for (int i = 0; i < 2; i++) Backpack_Add(&bp, BLOCK_OBSIDIAN);
 
     /* 世界差異：破壞石、放置泥土（含非 chunk 對齊座標） */
     BlockWorld_Set(src, 1, 5, -1, BLOCK_AIR);
@@ -152,7 +156,7 @@ static void TestSaveRoundTrip(void)
     bool mobsLoaded = false;
     bool loaded = Load_Game(path, dst, &p2, &inv2, &bp2, &mobs2, &mobsLoaded);
     CHECK(loaded, "Load_Game should succeed");
-    CHECK(mobsLoaded, "v5 save should contain mobs");
+    CHECK(mobsLoaded, "v6 save should contain mobs");
 
     CHECK(fabsf(p2.body.pos.x - 3.5f) < 1e-6f &&
           fabsf(p2.body.pos.y - 12.0f) < 1e-6f &&
@@ -169,6 +173,8 @@ static void TestSaveRoundTrip(void)
     CHECK(Backpack_Count(&bp2, BLOCK_SAND) == 4, "sand counts restored");
     CHECK(Backpack_Count(&bp2, BLOCK_COAL_ORE) == 1, "coal ore counts restored");
     CHECK(Backpack_Count(&bp2, BLOCK_DIAMOND) == 3, "diamond counts restored");
+    CHECK(Backpack_Count(&bp2, BLOCK_COBBLESTONE) == 1, "cobblestone counts restored");
+    CHECK(Backpack_Count(&bp2, BLOCK_OBSIDIAN) == 2, "obsidian counts restored");
     CHECK(Backpack_Count(&bp2, BLOCK_AIR) == 0, "AIR never in backpack");
 
     /* 世界差異還原 */
@@ -332,9 +338,9 @@ static void TestMigrateV1(void)
     remove(path);
 }
 
-/* ---- v4 移轉 fixture helper（測試 4c 共用） ---- */
+/* ---- v4/v5 移轉 fixture helper（共用） ---- */
 
-/* v4 前導段：magic→ver→玩家 5 float→slots u8×9→selected i32 */
+/* 前導段：magic→ver→玩家 5 float→slots u8×9→selected i32 */
 static void WriteV4Header(FILE *f, u32 ver)
 {
     u32 magic = 0x4D435356u;   /* "MCSV" */
@@ -353,7 +359,7 @@ static void WriteV4Header(FILE *f, u32 ver)
     fwrite(&sel, sizeof(sel), 1, f);
 }
 
-/* v4 尾段：delta 筆數(0)＋動物 1 隻牛（34 bytes） */
+/* 尾段：delta 筆數(0)＋動物 1 隻牛（34 bytes） */
 static void WriteV4Tail(FILE *f)
 {
     u32 nd = 0;
@@ -505,6 +511,54 @@ static void TestMigrateV4(void)
         BlockWorld_Destroy(w);
         remove(path);
     }
+}
+
+/* 測試 4d：v5 存檔移轉（計數長度 34 → 36）
+ *
+ * v5 發布時 BlockID 列舉 34 項（索引 0–33）；v6 新增圓石（34）
+ * 與黑曜石（35）。載入 v5 時前 34 筆計數原樣保留，
+ * 索引 34–35（v6 新增）恆 0 */
+#define TEST_V5_COUNTS 34   /* v5 發布時的 BLOCK_ID_COUNT */
+
+static void TestMigrateV5(void)
+{
+    printf("TestMigrateV5...\n");
+    const char *path = "test_inv_v5.mcworld";
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL, "open for v5 fixture");
+    if (f) {
+        WriteV4Header(f, 5);
+        i32 counts[TEST_V5_COUNTS];
+        memset(counts, 0, sizeof(counts));
+        counts[BLOCK_DIRT] = 7;
+        counts[BLOCK_STONE] = 3;
+        counts[BLOCK_COAL_ORE] = 2;
+        fwrite(counts, sizeof(counts), 1, f);
+        WriteV4Tail(f);
+        fclose(f);
+    }
+    BlockWorld *w = BlockWorld_Create();
+    Player p;
+    Inventory inv;
+    Inv_Init(&inv);
+    Backpack bp;
+    Backpack_Init(&bp);
+    MobSystem mobs;
+    bool mobsLoaded = false;
+    bool loaded = Load_Game(path, w, &p, &inv, &bp, &mobs, &mobsLoaded);
+    CHECK(loaded, "v5 save should load");
+    CHECK(Backpack_Count(&bp, BLOCK_DIRT) == 7, "v5 dirt preserved");
+    CHECK(Backpack_Count(&bp, BLOCK_STONE) == 3, "v5 stone preserved");
+    CHECK(Backpack_Count(&bp, BLOCK_COAL_ORE) == 2, "v5 coal ore preserved");
+    CHECK(Backpack_Count(&bp, BLOCK_COBBLESTONE) == 0,
+          "v5 cobblestone stays zero");
+    CHECK(Backpack_Count(&bp, BLOCK_OBSIDIAN) == 0,
+          "v5 obsidian stays zero");
+    CHECK(Inv_SelectedBlock(&inv) == BLOCK_DIRT, "v5 slot restored");
+    CHECK(mobsLoaded && mobs.count == 1 && mobs.mobs[0].type == MOB_COW,
+          "v5 mob restored");
+    BlockWorld_Destroy(w);
+    remove(path);
 }
 
 /* 測試 5：吃肉（需背包存量；成功獲得跑速加成計時） */
@@ -760,6 +814,7 @@ int main(void)
     TestMigrateV3();
     TestMigrateV1();
     TestMigrateV4();
+    TestMigrateV5();
     TestEatMeat();
     TestMobDrops();
     TestMobRefill();

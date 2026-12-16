@@ -24,7 +24,7 @@ static const BlockDef blockDefs[BLOCK_ID_COUNT] = {
     [BLOCK_WOOD]    = { "wood",    { 120,  80,  40, 255 }, true,  false, false, true,  1.2f },
     [BLOCK_LEAVES]  = { "leaves",  {  55, 130,  55, 255 }, true,  true,  false, true,  0.2f },
     [BLOCK_WATER]   = { "water",   {  50, 100, 200, 160 }, false, true,  false, true,  0.0f },
-    [BLOCK_LAVA]    = { "lava",    { 255, 120,  20, 255 }, false, true,  false, false, 0.0f },
+    [BLOCK_LAVA]    = { "lava",    { 255, 120,  20, 255 }, false, true,  false, true,  0.0f },
     [BLOCK_BEDROCK] = { "bedrock", {  60,  60,  60, 255 }, true,  false, true,  false, 0.0f },
     /* 動物掉落物：worldgen 不生成；羊毛可放置，肉／羽毛僅為物品 */
     [BLOCK_WOOL]    = { "wool",    { 240, 240, 240, 255 }, true,  false, false, true,  0.3f },
@@ -55,6 +55,9 @@ static const BlockDef blockDefs[BLOCK_ID_COUNT] = {
     [BLOCK_WOODEN_SHOVEL]  = { "wooden_shovel",  { 150, 110, 70, 255 }, true, false, false, false, 0.5f },
     [BLOCK_STONE_SHOVEL]   = { "stone_shovel",   { 140, 140, 140, 255 }, true, false, false, false, 0.5f },
     [BLOCK_IRON_SHOVEL]    = { "iron_shovel",    { 200, 200, 200, 255 }, true, false, false, false, 0.5f },
+    /* 岩漿反應產物（水＋岩漿）：圓石＝水澆流動岩漿、黑曜石＝水澆岩漿源頭 */
+    [BLOCK_COBBLESTONE] = { "cobblestone", { 112, 112, 112, 255 }, true, false, false, true, 2.0f },
+    [BLOCK_OBSIDIAN]   = { "obsidian",   {  28,  20,  46, 255 }, true, false, false, true, 8.0f },
 };
 
 const BlockDef *Blocks_GetDef(BlockID id)

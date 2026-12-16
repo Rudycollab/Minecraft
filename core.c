@@ -105,9 +105,10 @@ typedef struct Game {
     OffHandTool tool;          /* 目前副手道具（依目標自動切換） */
     int         mobTarget;     /* 動物目標索引（-1 無） */
     float       mobDist;       /* 動物目標距離 */
-    bool        waterHit;      /* 射線是否命中水（水桶目標） */
-    BlockPos    waterTarget;   /* 水目標座標 */
-    float       waterDist;     /* 水目標距離 */
+    bool        fluidHit;      /* 射線是否命中流體（水／岩漿，水桶目標） */
+    BlockPos    fluidTarget;   /* 流體目標座標 */
+    float       fluidDist;     /* 流體目標距離 */
+    u8          fluidId;       /* 流體種類（BLOCK_WATER／BLOCK_LAVA） */
     float       knifeCd;       /* 近戰冷卻剩餘秒數 */
     Arrow       arrows[ARROW_MAX]; /* 飛行中箭矢 */
     int         arrowCount;    /* 目前箭矢數量 */
@@ -231,9 +232,10 @@ static bool InitGame(Game *game)
     game->tool = TOOL_NONE;
     game->mobTarget = -1;
     game->mobDist = 0.0f;
-    game->waterHit = false;
-    game->waterTarget = (BlockPos){ 0, 0, 0 };
-    game->waterDist = 0.0f;
+    game->fluidHit = false;
+    game->fluidTarget = (BlockPos){ 0, 0, 0 };
+    game->fluidDist = 0.0f;
+    game->fluidId = BLOCK_AIR;
     game->knifeCd = 0.0f;
     game->arrowCount = 0;
     game->dropCount = 0;
@@ -327,12 +329,13 @@ static void ShutdownGame(Game *game, bool doSave)
  * ============================================================ */
 
 /* ============================================================
- * 水 aware 射線（feat/tools）：Blocks_Raycast 會穿透流體，
- * 水桶取水需沿射線取樣找第一個水方塊；遇 solid 方塊即停止
- * （水在固體後方不可取）。取樣步長 0.1 格。
+ * 流體 aware 射線（feat/tools + feat/lava）：Blocks_Raycast 會穿透流體，
+ * 水桶取水／取岩漿需沿射線取樣找第一個水或岩漿方塊；遇 solid 方塊即停止
+ * （流體在固體後方不可取）。取樣步長 0.1 格。
+ * idOut 非 NULL 時寫入命中的流體種類（BLOCK_WATER／BLOCK_LAVA）。
  * ============================================================ */
-static bool WaterRaycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
-                         float maxDist, BlockPos *out, float *tOut)
+static bool FluidRaycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
+                         float maxDist, BlockPos *out, float *tOut, u8 *idOut)
 {
     if (Vector3LengthSqr(dir) < 1e-8f) return false;
     Vector3 d = Vector3Normalize(dir);
@@ -344,16 +347,17 @@ static bool WaterRaycast(const BlockWorld *world, Vector3 origin, Vector3 dir,
         int bz = (int)floorf(p.z);
         u8 id = BlockWorld_Get(world, bx, by, bz);
         if (Blocks_GetDef(id)->solid) return false;  /* 固體擋住 */
-        if (id == BLOCK_WATER) {
-            if (out)  *out  = (BlockPos){ bx, by, bz };
-            if (tOut) *tOut = t;
+        if (id == BLOCK_WATER || id == BLOCK_LAVA) {
+            if (out)   *out   = (BlockPos){ bx, by, bz };
+            if (tOut)  *tOut  = t;
+            if (idOut) *idOut = id;
             return true;
         }
     }
     return false;
 }
 
-/* 選取目標更新：DDA 射線投射＋動物／水射線，自動切換副手道具 */
+/* 選取目標更新：DDA 射線投射＋動物／流體射線，自動切換副手道具 */
 static void UpdateSelection(Game *game)
 {
     Vector3 dir = Player_Dir(&game->player);
@@ -368,17 +372,18 @@ static void UpdateSelection(Game *game)
     game->mobTarget = mobIdx;
     game->mobDist   = mobT;
 
-    /* 水射線（水桶目標） */
-    float wt = 0.0f;
-    game->waterHit = WaterRaycast(game->world, game->camera.position, dir,
-                                  MC_REACH_DIST, &game->waterTarget, &wt);
-    game->waterDist = wt;
+    /* 流體射線（水桶目標：水或岩漿） */
+    float ft = 0.0f;
+    game->fluidHit = FluidRaycast(game->world, game->camera.position, dir,
+                                  MC_REACH_DIST, &game->fluidTarget, &ft,
+                                  &game->fluidId);
+    game->fluidDist = ft;
 
-    /* 自動切換：動物優先（近→刀、遠→弓），其次水→水桶，
+    /* 自動切換：動物優先（近→刀、遠→弓），其次流體→水桶，
      * 再次 solid 方塊→鎬，無目標→空手 */
     if (mobIdx >= 0 && (!game->hasHit || mobT <= game->hitDist)) {
         game->tool = (mobT < KNIFE_RANGE) ? TOOL_KNIFE : TOOL_BOW;
-    } else if (game->waterHit && (!game->hasHit || wt <= game->hitDist)) {
+    } else if (game->fluidHit && (!game->hasHit || ft <= game->hitDist)) {
         game->tool = TOOL_BUCKET;
     } else if (game->hasHit) {
         game->tool = TOOL_PICKAXE;
@@ -513,18 +518,18 @@ static void UpdateBlockInteraction(Game *game)
 
     /* ---- 右鍵 ---- */
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
-        /* 水桶：取水優先（移除水方塊＋收入背包＋喚醒流體） */
-        if (game->tool == TOOL_BUCKET && game->waterHit) {
+        /* 水桶：取水／取岩漿優先（移除流體方塊＋收入背包＋喚醒流體） */
+        if (game->tool == TOOL_BUCKET && game->fluidHit) {
             BlockWorld_Set(game->world,
-                           game->waterTarget.x, game->waterTarget.y,
-                           game->waterTarget.z, BLOCK_AIR);
+                           game->fluidTarget.x, game->fluidTarget.y,
+                           game->fluidTarget.z, BLOCK_AIR);
             Rendering_MarkDirty(game->renderer,
-                                game->waterTarget.x, game->waterTarget.z);
+                                game->fluidTarget.x, game->fluidTarget.z);
             Fluid_Notify(game->fluid, game->world,
-                         game->waterTarget.x, game->waterTarget.y,
-                         game->waterTarget.z);
-            Backpack_Add(&game->bp, BLOCK_WATER);
-            Audio_PlayPlace(BLOCK_WATER);
+                         game->fluidTarget.x, game->fluidTarget.y,
+                         game->fluidTarget.z);
+            Backpack_Add(&game->bp, (BlockID)game->fluidId);
+            Audio_PlayPlace((BlockID)game->fluidId);
             return;
         }
 

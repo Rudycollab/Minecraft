@@ -8,6 +8,9 @@
  *   4. 無無限淹水（無補給規則）
  *   5. 世界邊界限制
  *   6. NULL 參數與越界座標不崩潰
+ *   7. 岩漿水平擴散（距離 3 即止，比水短）與向下流動
+ *   8. 水＋岩漿反應：源頭岩漿遇水→黑曜石；流動岩漿遇水→圓石；水保留
+ *   9. 點燃：可燃方塊（木頭）相鄰岩漿倒數後消失；石頭不受影響
  */
 #include "fluid.h"
 #include "blocks.h"
@@ -179,6 +182,125 @@ static void TestNullSafety(void)
     BlockWorld_Destroy(w);
 }
 
+/* 測試 7：岩漿水平擴散與向下流動 */
+static void TestLavaFlow(void)
+{
+    printf("TestLavaFlow...\n");
+    BlockWorld *w = BlockWorld_Create();
+    Fluid *f = Fluid_Create();
+
+    /* 地板防止向下流；岩漿源頭在 (0,10,0) */
+    for (int x = -6; x <= 6; x++)
+        for (int z = -6; z <= 6; z++)
+            BlockWorld_Set(w, x, 9, z, BLOCK_STONE);
+    BlockWorld_Set(w, 0, 10, 0, BLOCK_LAVA);
+    Fluid_Notify(f, w, 0, 10, 0);
+    RunFrames(f, w, 150);
+
+    /* 源頭保持；水平擴散距離 3（水位 4→3→2→1），比水（7）短 */
+    CHECK(BlockWorld_Get(w, 0, 10, 0) == BLOCK_LAVA, "lava source remains");
+    CHECK(BlockWorld_Get(w, 1, 10, 0) == BLOCK_LAVA, "lava spreads +x");
+    CHECK(BlockWorld_Get(w, 2, 10, 0) == BLOCK_LAVA, "lava spreads 2 cells");
+    CHECK(BlockWorld_Get(w, 3, 10, 0) == BLOCK_LAVA, "lava reaches distance 3");
+    CHECK(BlockWorld_Get(w, 4, 10, 0) == BLOCK_AIR, "lava stops at distance 4");
+    CHECK(BlockWorld_Get(w, -3, 10, 0) == BLOCK_LAVA, "lava spreads -x");
+    CHECK(BlockWorld_Get(w, 0, 10, 3) == BLOCK_LAVA, "lava spreads +z");
+
+    Fluid_Destroy(f);
+    BlockWorld_Destroy(w);
+
+    /* 岩漿向下流動：無地板時逐格落下 */
+    w = BlockWorld_Create();
+    f = Fluid_Create();
+    BlockWorld_Set(w, 0, 10, 0, BLOCK_LAVA);
+    Fluid_Notify(f, w, 0, 10, 0);
+    RunFrames(f, w, 120);
+
+    CHECK(BlockWorld_Get(w, 0, 10, 0) == BLOCK_LAVA, "lava source remains (falling)");
+    CHECK(BlockWorld_Get(w, 0, 6, 0) == BLOCK_LAVA, "lava falls through air");
+
+    Fluid_Destroy(f);
+    BlockWorld_Destroy(w);
+}
+
+/* 測試 8：水＋岩漿反應（黑曜石／圓石；水保留） */
+static void TestWaterLavaReaction(void)
+{
+    printf("TestWaterLavaReaction...\n");
+    BlockWorld *w = BlockWorld_Create();
+    Fluid *f = Fluid_Create();
+
+    for (int x = -6; x <= 6; x++)
+        for (int z = -6; z <= 6; z++)
+            BlockWorld_Set(w, x, 9, z, BLOCK_STONE);
+
+    /* (a) 源頭岩漿（水位 4）相鄰水 → 黑曜石；水保留 */
+    BlockWorld_Set(w, 1, 10, 0, BLOCK_WATER);
+    BlockWorld_Set(w, 0, 10, 0, BLOCK_LAVA);
+    Fluid_Notify(f, w, 0, 10, 0);
+    RunFrames(f, w, 60);
+
+    CHECK(BlockWorld_Get(w, 0, 10, 0) == BLOCK_OBSIDIAN,
+          "lava source + water -> obsidian");
+    CHECK(BlockWorld_Get(w, 1, 10, 0) == BLOCK_WATER,
+          "water survives reaction (source case)");
+
+    Fluid_Destroy(f);
+    BlockWorld_Destroy(w);
+
+    /* (b) 流動岩漿（水位 < 4）相鄰水 → 圓石；水保留 */
+    w = BlockWorld_Create();
+    f = Fluid_Create();
+    for (int x = -6; x <= 6; x++)
+        for (int z = -6; z <= 6; z++)
+            BlockWorld_Set(w, x, 9, z, BLOCK_STONE);
+
+    /* 水放在距離 2（流動岩漿先擴散到距離 1 才碰到水） */
+    BlockWorld_Set(w, 2, 10, 0, BLOCK_WATER);
+    BlockWorld_Set(w, 0, 10, 0, BLOCK_LAVA);
+    Fluid_Notify(f, w, 0, 10, 0);
+    RunFrames(f, w, 60);
+
+    CHECK(BlockWorld_Get(w, 1, 10, 0) == BLOCK_COBBLESTONE,
+          "flowing lava + water -> cobblestone");
+    CHECK(BlockWorld_Get(w, 0, 10, 0) == BLOCK_LAVA,
+          "lava source unaffected (no water adjacent)");
+    CHECK(BlockWorld_Get(w, 2, 10, 0) == BLOCK_WATER,
+          "water survives reaction (flowing case)");
+
+    Fluid_Destroy(f);
+    BlockWorld_Destroy(w);
+}
+
+/* 測試 9：點燃（木頭相鄰岩漿燒毀；石頭不受影響） */
+static void TestLavaIgnites(void)
+{
+    printf("TestLavaIgnites...\n");
+    BlockWorld *w = BlockWorld_Create();
+    Fluid *f = Fluid_Create();
+
+    for (int x = -6; x <= 6; x++)
+        for (int z = -6; z <= 6; z++)
+            BlockWorld_Set(w, x, 9, z, BLOCK_STONE);
+
+    /* 木頭放在岩漿「上方」：燒掉後岩漿不會向上流，最終狀態可預測 */
+    BlockWorld_Set(w, 0, 11, 0, BLOCK_WOOD);   /* 可燃 */
+    BlockWorld_Set(w, -1, 10, 0, BLOCK_STONE); /* 不可燃 */
+    BlockWorld_Set(w, 0, 10, 0, BLOCK_LAVA);
+    Fluid_Notify(f, w, 0, 10, 0);
+    RunFrames(f, w, 200);   /* BURN_TICKS=90 + 傳播／冷卻緩衝 */
+
+    CHECK(BlockWorld_Get(w, 0, 11, 0) == BLOCK_AIR,
+          "wood above lava burns away");
+    CHECK(BlockWorld_Get(w, -1, 10, 0) == BLOCK_STONE,
+          "stone unaffected by lava");
+    CHECK(BlockWorld_Get(w, 0, 10, 0) == BLOCK_LAVA,
+          "lava itself unaffected");
+
+    Fluid_Destroy(f);
+    BlockWorld_Destroy(w);
+}
+
 int main(void)
 {
     printf("=== Fluid Simulation Tests ===\n\n");
@@ -189,6 +311,9 @@ int main(void)
     TestNoInfiniteFlood();
     TestWorldBounds();
     TestNullSafety();
+    TestLavaFlow();
+    TestWaterLavaReaction();
+    TestLavaIgnites();
 
     printf("\n=== Results: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail > 0 ? 1 : 0;
