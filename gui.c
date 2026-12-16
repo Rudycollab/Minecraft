@@ -246,6 +246,43 @@ static void DrawToolIcon(OffHandTool tool, int x, int y, int size)
     }
 }
 
+/* ============================================================
+ * 生命圖示（feat/health）：像素心＋氣泡
+ * ============================================================ */
+
+/* 像素心：7x6 格陣列，scale 倍縮放；fill 0=空灰、0.5=左紅右灰、1=全紅 */
+static void DrawHeart(int x, int y, int scale, float fill)
+{
+    static const int pat[6][7] = {
+        { 0, 1, 1, 0, 1, 1, 0 },
+        { 1, 1, 1, 1, 1, 1, 1 },
+        { 1, 1, 1, 1, 1, 1, 1 },
+        { 0, 1, 1, 1, 1, 1, 0 },
+        { 0, 0, 1, 1, 1, 0, 0 },
+        { 0, 0, 0, 1, 0, 0, 0 },
+    };
+    const Color red  = (Color){ 230, 40, 40, 255 };
+    const Color dark = (Color){ 55, 55, 55, 220 };
+    int halfX = x + 7 * scale / 2;
+    for (int r = 0; r < 6; r++) {
+        for (int c = 0; c < 7; c++) {
+            if (!pat[r][c]) continue;
+            Color col;
+            if (fill >= 1.0f)      col = red;
+            else if (fill <= 0.0f) col = dark;
+            else col = (x + c * scale < halfX) ? red : dark;
+            DrawRectangle(x + c * scale, y + r * scale, scale, scale, col);
+        }
+    }
+}
+
+/* 氣泡：圓形＋高光（feat/health） */
+static void DrawBubble(int cx, int cy, int r)
+{
+    DrawCircle(cx, cy, r, (Color){ 90, 170, 255, 235 });
+    DrawCircle(cx - r / 3, cy - r / 3, r / 3, (Color){ 225, 240, 255, 255 });
+}
+
 void Gui_DrawHud(const GuiHudData *data)
 {
     /* 以實際螢幕尺寸繪製，修正全螢幕／最大化時 HUD 偏移 */
@@ -295,6 +332,25 @@ void Gui_DrawHud(const GuiHudData *data)
     if (selId != BLOCK_AIR && selId != BLOCK_BEDROCK)
         Gui_Text(ItemLabel(selId), startX, barY - 26, 18, RAYWHITE);
 
+    /* ---- 生命與氧氣（feat/health）：快捷列上方 ---- */
+    const Player *hp = data->player;
+    /* 心：10 顆、每顆 2 點生命；滿／半／空 */
+    const int heartScale = 2;
+    const int heartW = 7 * heartScale;
+    const int heartY = barY - 48;
+    for (int i = 0; i < 10; i++) {
+        float hpv = hp->health - i * 2.0f;
+        float fill = hpv >= 2.0f ? 1.0f : (hpv >= 1.0f ? 0.5f : 0.0f);
+        DrawHeart(startX + i * (heartW + 2), heartY, heartScale, fill);
+    }
+    /* 氣泡：氧氣未滿時顯示（Minecraft 風格：滿氧不顯示） */
+    if (hp->air < MC_PLAYER_MAX_AIR - 0.01f) {
+        int bubbles = (int)hp->air;   /* 無條件捨入：剩餘完整氣泡數 */
+        if (bubbles > 10) bubbles = 10;
+        for (int i = 0; i < bubbles; i++)
+            DrawBubble(startX + 5 + i * 14, barY - 62, 5);
+    }
+
     /* ---- 狀態列 ---- */
     const int barH = 30;
     DrawRectangle(0, 0, sw, barH, (Color){ 0, 0, 0, 140 });
@@ -336,6 +392,29 @@ void Gui_DrawHud(const GuiHudData *data)
         const int tSize = 40;
         DrawToolIcon(data->tool, sw - tSize - 16, sh - tSize - 14, tSize);
     }
+}
+
+/* ============================================================
+ * 死亡畫面（feat/health）
+ *
+ * 字型子集無「死／重／生」等字，標題與按鈕採 ASCII 文字。
+ * ============================================================ */
+
+bool Gui_DrawDeathScreen(void)
+{
+    const int sw = GetScreenWidth();
+    const int sh = GetScreenHeight();
+
+    /* 暗紅覆蓋層 */
+    DrawRectangle(0, 0, sw, sh, (Color){ 90, 0, 0, 170 });
+
+    Gui_TextCenter("YOU DIED", sw / 2, sh / 2 - 90, 48,
+                   (Color){ 255, 70, 70, 255 });
+
+    /* 重生按鈕 */
+    const int bw = 220, bh = 50;
+    const int bx = (sw - bw) / 2, by = sh / 2 + 10;
+    return Gui_Button((GuiButton){ { bx, by, bw, bh }, "RESPAWN", 20 });
 }
 
 /* ============================================================

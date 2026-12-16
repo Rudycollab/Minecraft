@@ -52,6 +52,10 @@ void Player_Init(Player *p, float x, float y, float z, float yaw, float pitch)
     p->bobPhase = 0.0f;
     p->bobAmp   = 0.0f;
     p->speedTimer = 0.0f;
+    /* 生命（feat/health）：初始化／重生時滿血滿氧 */
+    p->health     = MC_PLAYER_MAX_HEALTH;
+    p->air        = MC_PLAYER_MAX_AIR;
+    p->regenTimer = 0.0f;
 }
 
 void Player_Update(Player *p, const BlockWorld *world, float dt)

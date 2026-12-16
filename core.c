@@ -117,6 +117,7 @@ typedef struct Game {
 
     Backpack    bp;            /* 背包（儲存所有方塊種類與數量，BlockID 索引） */
     int         bpHeld;        /* 背包畫面目前拿起的方塊 ID（-1＝未拿起） */
+    Vector3     spawnPos;      /* 出生點（feat/health：死亡重生位置） */
 } Game;
 
 /* ============================================================
@@ -192,6 +193,103 @@ static void UpdateDrops(Game *game, float dt)
         }
         i++;
     }
+}
+
+/* ============================================================
+ * 生命（feat/health）：溺水／岩漿傷害、氧氣、自動回復、死亡重生
+ * ============================================================ */
+
+/* 取世界座標（浮點）處的方塊 ID */
+static BlockID BlockAtVec(const BlockWorld *world, Vector3 v)
+{
+    return BlockWorld_Get(world, (int)floorf(v.x), (int)floorf(v.y),
+                          (int)floorf(v.z));
+}
+
+/* 玩家頭部（眼睛位置）是否浸在水裡 → 溺水判定 */
+static bool PlayerHeadInWater(const Game *game)
+{
+    Vector3 eye = Physics_EyePos(&game->player.body);
+    return BlockAtVec(game->world, eye) == BLOCK_WATER;
+}
+
+/* 玩家身體是否接觸岩漿（頭／身／腳任一為岩漿 → 燃燒判定） */
+static bool PlayerInLava(const Game *game)
+{
+    const Player *p = &game->player;
+    Vector3 eye  = Physics_EyePos(&p->body);
+    Vector3 mid  = { p->body.pos.x, p->body.pos.y + p->body.height * 0.5f,
+                     p->body.pos.z };
+    Vector3 feet = { p->body.pos.x, p->body.pos.y + 0.1f, p->body.pos.z };
+    return BlockAtVec(game->world, eye)  == BLOCK_LAVA ||
+           BlockAtVec(game->world, mid)  == BLOCK_LAVA ||
+           BlockAtVec(game->world, feet) == BLOCK_LAVA;
+}
+
+/* 更新生命：回傳 true 表示玩家死亡（生命歸零）。
+ * 氧氣：水中消耗、離開水恢復；岩漿直接扣血；氧氣耗盡後溺水扣血；
+ * 安全且受傷過一段延遲後緩慢自動回復。 */
+static bool UpdateHealth(Game *game, float dt)
+{
+    Player *p = &game->player;
+    bool inLava   = PlayerInLava(game);
+    bool headWater = PlayerHeadInWater(game);
+
+    /* 氧氣：水中消耗、離開水恢復 */
+    if (headWater) {
+        p->air -= MC_AIR_DRAIN_RATE * dt;
+        if (p->air < 0.0f) p->air = 0.0f;
+    } else {
+        p->air += MC_AIR_REFILL_RATE * dt;
+        if (p->air > MC_PLAYER_MAX_AIR) p->air = MC_PLAYER_MAX_AIR;
+    }
+
+    float dmg = 0.0f;
+    if (inLava) {
+        dmg += MC_LAVA_DPS * dt;                    /* 岩漿：快速傷害 */
+    } else if (headWater && p->air <= 0.0f) {
+        dmg += MC_DROWN_DPS * dt;                   /* 氧氣耗盡：溺水 */
+    }
+
+    if (dmg > 0.0f) {
+        p->health -= dmg;
+        p->regenTimer = MC_REGEN_DELAY;             /* 受傷重置回復倒數 */
+    } else if (p->regenTimer > 0.0f) {
+        p->regenTimer -= dt;                        /* 回復延遲倒數 */
+    } else if (p->health < MC_PLAYER_MAX_HEALTH) {
+        p->health += MC_REGEN_RATE * dt;            /* 安全時緩慢回復 */
+        if (p->health > MC_PLAYER_MAX_HEALTH)
+            p->health = MC_PLAYER_MAX_HEALTH;
+    }
+
+    return p->health <= 0.0f;
+}
+
+/* 在 (x, z) 由上往下找安全站立高度（第一個 solid 方塊頂部）；找不到回 -1 */
+static float FindSafeSpawnY(const BlockWorld *world, int x, int z)
+{
+    for (int y = MC_CHUNK_HEIGHT - 1; y >= 0; y--) {
+        BlockID b = BlockWorld_Get(world, x, y, z);
+        if (b != BLOCK_AIR && Blocks_GetDef(b)->solid)
+            return (float)y + 1.0f;                 /* 站於此方塊頂部 */
+    }
+    return -1.0f;
+}
+
+/* 死亡重生：回到出生點（安全高度）、補滿生命氧氣、保留視角水平方向 */
+static void RespawnPlayer(Game *game)
+{
+    int   sx = (int)floorf(game->spawnPos.x);
+    int   sz = (int)floorf(game->spawnPos.z);
+    float sy = FindSafeSpawnY(game->world, sx, sz);
+    if (sy < 0.0f) sy = game->spawnPos.y;           /* 找不到用原出生高度 */
+
+    float keepYaw = game->player.yaw;
+    Player_Init(&game->player, game->spawnPos.x, sy + 0.1f,
+                game->spawnPos.z, keepYaw, 0.0f);
+    game->mining = false;
+    game->mineProgress = 0.0f;
+    game->mineFrac = 0.0f;
 }
 
 /* ============================================================
@@ -277,6 +375,9 @@ static bool InitGame(Game *game)
         /* 玩家（feat/player）：自高處生成，靠重力落地 */
         Player_Init(&game->player, 8.0f, 24.0f, 8.0f, 0.0f, -25.0f);
     }
+
+    /* 出生點（feat/health）：以目前位置為死亡重生位置 */
+    game->spawnPos = game->player.body.pos;
 
     /* 動物（feat/mobs）：v3 存檔含動物資料時直接使用；
      * 無存檔或舊版存檔（v1/v2）時於地表隨機生成 */
@@ -743,6 +844,14 @@ static void UpdatePlaying(Game *game, float dt)
     /* 物品掉落物（feat/drops）：重力落下＋漂浮＋靠近拾取 */
     UpdateDrops(game, dt);
 
+    /* 生命（feat/health）：溺水／岩漿傷害、氧氣、自動回復；
+     * 生命歸零進入死亡畫面 */
+    if (UpdateHealth(game, dt)) {
+        game->state = STATE_DEAD;
+        game->mining = false;
+        game->mineProgress = 0.0f;
+    }
+
     UpdateSelection(game);
     UpdateBlockInteraction(game);
     UpdateInventory(game);
@@ -796,6 +905,9 @@ static void UpdateGame(Game *game, float dt)
         case STATE_FURNACE:
             /* ESC 關閉熔爐介面（feat/craft） */
             if (IsKeyPressed(KEY_ESCAPE)) EnterPlaying(game);
+            break;
+        case STATE_DEAD:
+            /* 死亡畫面（feat/health）：世界暫停；重生按鈕於繪製階段處理 */
             break;
         case STATE_MENU:
             /* 主選單 ESC 直接離開（與點「結束遊戲」相同） */
@@ -1030,6 +1142,14 @@ static void DrawGame(Game *game)
             if (clicked >= 0) Smelt_TrySmelt(&game->bp, clicked);
             break;
         }
+        case STATE_DEAD:
+            DrawPlaying(game);
+            /* 死亡畫面（feat/health）：點擊 RESPAWN 回到出生點 */
+            if (Gui_DrawDeathScreen()) {
+                RespawnPlayer(game);
+                game->state = STATE_PLAYING;
+            }
+            break;
         case STATE_MENU: {
             DrawPlaying(game);
             /* 主選單（feat/gui） */

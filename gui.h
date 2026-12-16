@@ -41,6 +41,10 @@ typedef struct GuiHudData {
 
 void Gui_DrawHud(const GuiHudData *data);
 
+/* 死亡畫面（feat/health）：半透明紅覆蓋＋「YOU DIED」＋RESPAWN 按鈕；
+ * 回傳 true 表示玩家點擊重生 */
+bool Gui_DrawDeathScreen(void);
+
 /* ============================================================
  * 選單
  * ============================================================ */

@@ -302,6 +302,12 @@ bool Load_Game(const char *path,
         player->pitch = pitch;
         player->bobPhase = 0.0f;
         player->bobAmp   = 0.0f;
+        /* 生命（feat/health）：不存檔；載入時補滿生命與氧氣
+         *（speedTimer 同為暫時性欄位，一併重設避免未初始化） */
+        player->health     = MC_PLAYER_MAX_HEALTH;
+        player->air        = MC_PLAYER_MAX_AIR;
+        player->regenTimer = 0.0f;
+        player->speedTimer = 0.0f;
     }
 
     /* 物品欄＋背包：

@@ -50,6 +50,16 @@
 #define MC_EAT_BOOST_TIME 12.0f   /* 吃肉後跑速加成持續時間（秒；暫時性、不存檔） */
 #define MC_EAT_BOOST_MULT 1.5f    /* 加成期間跑速倍率（疊加於行走／疾跑速度上） */
 
+/* 玩家生命（feat/health）：溺水／岩漿傷害與死亡重生 */
+#define MC_PLAYER_MAX_HEALTH 20.0f  /* 生命上限（對應 10 顆心） */
+#define MC_PLAYER_MAX_AIR    10.0f  /* 氧氣上限（對應 10 個氣泡） */
+#define MC_AIR_DRAIN_RATE    1.0f   /* 頭 submerged 水中氧氣每秒消耗 */
+#define MC_AIR_REFILL_RATE   4.0f   /* 離開水後氧氣每秒恢復 */
+#define MC_DROWN_DPS         2.0f   /* 氧氣耗盡後溺水每秒傷害 */
+#define MC_LAVA_DPS          8.0f   /* 岩漿每秒傷害（快速致死） */
+#define MC_REGEN_DELAY       5.0f   /* 受傷後多久開始自動回復（秒） */
+#define MC_REGEN_RATE        1.0f   /* 自動回復每秒生命 */
+
 /* ============================================================
  * 基礎型別
  * ============================================================ */
@@ -91,6 +101,7 @@ typedef enum GameState {
     STATE_BACKPACK,   /* 背包畫面（世界暫停，可指派快捷列） */
     STATE_CRAFTING,   /* 工作檯合成介面（feat/craft） */
     STATE_FURNACE,    /* 熔爐燒煉介面（feat/craft） */
+    STATE_DEAD,       /* 死亡畫面（feat/health）：按「重生」回到出生點 */
     STATE_QUIT,
 } GameState;
 

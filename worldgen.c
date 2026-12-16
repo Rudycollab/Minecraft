@@ -187,7 +187,7 @@ static bool IsCave(int x, int y, int z)
     float n = FBM3D((float)x * 0.07f,
                     (float)y * 0.11f,
                     (float)z * 0.07f, 2);
-    return n > 0.58f;
+    return n > 0.54f;
 }
 
 /* 礦脈判定：單一雜訊場＋深度帶＋閾值；回傳要置換的礦石（無則 BLOCK_AIR）。
@@ -203,14 +203,18 @@ static BlockID OreAt(int x, int y, int z, int h)
                     (float)y * 0.15f + 29.3f,
                     (float)z * 0.15f + 47.1f, 2);
 
+    /* 四種閾值（0.48/0.62/0.68/0.78）。檢查順序由稀有到常見
+     * （鑽石→金→鐵→煤），每種礦拿到「自身閾值～上一種閾值」的殼層。
+     * 煤的殼層（0.48~0.62）最寬、數量最多；鑽石殼層（>0.78）最窄、最稀有，
+     * 確保層級：煤＞鐵＞金＞鑽石。 */
     /* 鑽石：最深層、最稀有（最高閾值） */
-    if (y <= 5 && n > 0.76f) return BLOCK_DIAMOND_ORE;
+    if (y <= 5 && n > 0.78f) return BLOCK_DIAMOND_ORE;
     /* 金礦：深層 */
-    if (y <= 8 && n > 0.72f) return BLOCK_GOLD_ORE;
+    if (y <= 8 && n > 0.68f) return BLOCK_GOLD_ORE;
     /* 鐵礦：中層 */
-    if (y <= 12 && n > 0.68f) return BLOCK_IRON_ORE;
-    /* 煤礦：淺～中層、最常見（最低閾值） */
-    if (y >= 2 && n > 0.62f) return BLOCK_COAL_ORE;
+    if (y <= 12 && n > 0.62f) return BLOCK_IRON_ORE;
+    /* 煤礦：淺～中層、最常見（最低閾值，殼層最寬） */
+    if (y >= 2 && n > 0.48f) return BLOCK_COAL_ORE;
 
     return BLOCK_AIR;
 }

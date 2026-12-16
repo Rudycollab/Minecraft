@@ -27,6 +27,10 @@ typedef struct Player {
     float       bobPhase;  /* 頭部搖晃相位累加器 */
     float       bobAmp;    /* 頭部搖晃振幅（0~1，靜止時衰減到 0） */
     float       speedTimer;  /* 吃肉跑速加成剩餘時間（秒，0＝無加成；不存檔） */
+    /* ---- 生命（feat/health） ---- */
+    float       health;    /* 目前生命（<=0 死亡；上限 MC_PLAYER_MAX_HEALTH） */
+    float       air;       /* 氧氣（水下消耗，0 時溺水；上限 MC_PLAYER_MAX_AIR） */
+    float       regenTimer; /* 受傷後回復倒數（>0 時不回復；不存檔） */
 } Player;
 
 /* ============================================================
