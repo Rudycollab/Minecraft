@@ -617,7 +617,7 @@ void Gui_DrawBackpack(const Backpack *bp, Inventory *inv, int *bpHeld)
 /* ============================================================
  * 工作站介面：合成檯／熔爐（feat/craft）
  *
- * 標題用 "Craft"／"Fire"（字型子集碼位），配方列以圖示呈現：
+ * 標題用「工作檯」／「熔爐」（字型子集碼位），配方列以圖示呈現：
  *   - 每列：輸入圖示（含數量）→ 產物圖示（含數量）
  *   - 各圖示下方附中文名稱標籤（ItemLabel；子集字型已含這些字形）
  *   - 素材足夠的列可點擊合成／燒煉；不足則灰顯
@@ -664,7 +664,7 @@ int Gui_DrawCrafting(const Backpack *bp)
 {
     const int sw = GetScreenWidth();
 
-    DrawStationOverlay("Craft", "C 或 ESC 離開");
+    DrawStationOverlay("工作檯", "C 或 ESC 離開");
 
     /* 配方列版面：2 欄 x 5 列，每列含輸入圖示與產物圖示（下方附中文標籤） */
     const int iconSize = 40;
@@ -742,7 +742,7 @@ int Gui_DrawFurnace(const Backpack *bp)
 {
     const int sw = GetScreenWidth();
 
-    DrawStationOverlay("Fire", "ESC 離開");
+    DrawStationOverlay("熔爐", "ESC 離開");
 
     /* 燒煉列版面：4 列，每列輸入圖示→產物圖示（下方附中文標籤） */
     const int iconSize = 40;
